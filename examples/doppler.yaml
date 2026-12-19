@@ -6,11 +6,13 @@
 
 # The Pi-hole that is the source of truth. It only needs the v6 API.
 primary:
-  # Required. An absolute http(s) URL.
+  # Required. An absolute http(s) URL, with no username or password in it. Doppler does not follow
+  # redirects, so give the URL the Pi-hole answers on directly.
   url: http://pihole-0.pihole.pihole.svc
   # Inline password (default: empty, meaning no authentication). Prefer passwordFile.
   # password: ""
-  # File holding the password; a trailing newline is trimmed. Mutually exclusive with password.
+  # File holding the password; a trailing newline is trimmed, and an empty file is an error.
+  # Mutually exclusive with password (unless the environment sets one of them, which then wins).
   passwordFile: /run/secrets/doppler/primary-password
 
 # The Pi-holes that are kept in step with the primary. At least one is required, and none may

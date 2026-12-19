@@ -49,8 +49,8 @@ spec:
               capabilities:
                 drop: ["ALL"]
     defaultPodOptions:
-      # Doppler ignores the DOPPLER_PORT* and DOPPLER_SERVICE_* variables that service links
-      # would inject, but there is no reason to have them.
+      # Doppler ignores the variables that service links would inject for any Service whose name
+      # starts with doppler, but there is no reason to have them.
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
