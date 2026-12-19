@@ -1,0 +1,18 @@
+# Doppler configuration. Passwords are not here: they are read from the mounted Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: doppler
+data:
+  doppler.yaml: |
+    primary:
+      url: http://pihole-0.pihole.pihole.svc
+      passwordFile: /run/secrets/doppler/primary-password
+    replicas:
+      - url: http://pihole-1.pihole.pihole.svc
+        passwordFile: /run/secrets/doppler/replica-password
+    schedule:
+      interval: 10m
+    sync:
+      cnames:
+        onChange: restart

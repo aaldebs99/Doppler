@@ -334,3 +334,22 @@ func TestResolvePath(t *testing.T) {
 		})
 	}
 }
+
+func TestExampleConfigLoads(t *testing.T) {
+	primary := writeFile(t, "primary", "primary-secret\n")
+	replica := writeFile(t, "replica", "replica-secret\n")
+	env := []string{
+		"DOPPLER_PRIMARY_PASSWORD_FILE=" + primary,
+		"DOPPLER_REPLICAS_0_PASSWORD_FILE=" + replica,
+	}
+	cfg, err := Load("../../examples/doppler.yaml", env)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := cfg.ValidateServe(); err != nil {
+		t.Fatalf("ValidateServe: %v", err)
+	}
+	if cfg.Primary.Password.Reveal() != "primary-secret" || len(cfg.Replicas) == 0 {
+		t.Errorf("example did not resolve its secrets: %+v", cfg)
+	}
+}
