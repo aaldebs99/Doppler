@@ -495,3 +495,58 @@ func TestNoSecretsInLogs(t *testing.T) {
 		}
 	}
 }
+
+const partialBody = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\":"
+
+func TestDo_RetriesStalledBody(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"a":`))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, `{"a":1}`)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, Options{BaseURL: srv.URL, Timeout: 150 * time.Millisecond, Retries: 1})
+	var out map[string]int
+	if err := c.do(context.Background(), http.MethodGet, "/x", nil, nil, &out, retryNone); err != nil {
+		t.Fatalf("stalled body must be retried: %v", err)
+	}
+	if calls.Load() != 2 || out["a"] != 1 {
+		t.Errorf("calls = %d, out = %v", calls.Load(), out)
+	}
+}
+
+func TestDo_RetriesBodyConnectionReset(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = conn.Write([]byte(partialBody))
+			_ = conn.Close()
+			return
+		}
+		writeJSON(w, http.StatusOK, `{"a":1}`)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, Options{BaseURL: srv.URL, Retries: 1})
+	var out map[string]int
+	if err := c.do(context.Background(), http.MethodGet, "/x", nil, nil, &out, retryNone); err != nil {
+		t.Fatalf("mid-body reset must be retried: %v", err)
+	}
+	if calls.Load() != 2 || out["a"] != 1 {
+		t.Errorf("calls = %d, out = %v", calls.Load(), out)
+	}
+}

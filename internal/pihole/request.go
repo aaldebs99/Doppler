@@ -14,6 +14,10 @@ import (
 
 const maxResponseBytes = 64 << 20
 
+// errTransient marks failures after the response headers arrived (a reset or stall mid-body) as
+// retryable; they are not *url.Error.
+var errTransient = errors.New("transient failure")
+
 // do sends one API request. path is the part after /api and must already be escaped (see
 // escapeItem); it is sent as given, never re-escaped. A non-2xx answer is a *APIError.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, retryOK retryPolicy) error {
@@ -96,7 +100,7 @@ func (c *Client) attempt(ctx context.Context, method string, target *url.URL, pa
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("pihole: %s %s: read response: %w", method, target.EscapedPath(), err)
+		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
 	}
 	c.log.Debug("pihole response", "method", method, "path", target.EscapedPath(), "status", resp.StatusCode)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -151,7 +155,7 @@ func transient(err error) bool {
 		return ae.Status >= 500 || ae.Status == http.StatusTooManyRequests
 	}
 	var ue *url.Error
-	return errors.As(err, &ue)
+	return errors.As(err, &ue) || errors.Is(err, errTransient)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
