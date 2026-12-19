@@ -240,7 +240,11 @@ func TestRun_JSONLogFormat(t *testing.T) {
 func TestRun_ServeFinishesInFlightRunOnShutdown(t *testing.T) {
 	primary, replica := newFakePihole(t), newFakePihole(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	// Runs before the fake's own Close (cleanups are LIFO), so a failing test never leaves a
+	// handler blocked for Close to wait on.
+	t.Cleanup(releaseRun)
 	replica.onDomains = func() {
 		once.Do(func() { close(entered) })
 		<-release
@@ -281,7 +285,7 @@ func TestRun_ServeFinishesInFlightRunOnShutdown(t *testing.T) {
 		t.Fatalf("serve returned %d before the in-flight run finished", code)
 	default:
 	}
-	close(release)
+	releaseRun()
 
 	select {
 	case code := <-done:
