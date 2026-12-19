@@ -94,6 +94,48 @@ func TestRun_RunOneShotSuccess(t *testing.T) {
 	}
 }
 
+// `doppler run --config FILE` is how people type it; the flag must not be dropped because it
+// follows the subcommand.
+func TestRun_ConfigFlagAfterCommand(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, ""))
+
+	for _, args := range [][]string{
+		{"run", "--config", path},
+		{"run", "--config=" + path},
+		{"validate", "--config", path},
+	} {
+		code, _, stderr := exec(t, args...)
+		if code != 0 {
+			t.Errorf("%q: exit = %d, stderr %q", args, code, stderr)
+		}
+	}
+}
+
+// Anything after the subcommand that is not a flag is a mistake, never silently ignored.
+func TestRun_StrayArgumentsRejected(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, ""))
+
+	for _, args := range [][]string{
+		{"--config", path, "run", "extra"},
+		{"run", "--config", path, "extra"},
+		{"version", "extra"},
+		{"run", "--bogus"},
+	} {
+		code, stdout, stderr := exec(t, args...)
+		if code != 2 {
+			t.Errorf("%q: exit = %d, want 2", args, code)
+		}
+		if !strings.Contains(stderr, "usage") {
+			t.Errorf("%q: stderr = %q, want usage", args, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("%q: stdout = %q, want empty", args, stdout)
+		}
+	}
+}
+
 func TestRun_RunFailureExit1(t *testing.T) {
 	a, b := newFakePihole(t), newFakePihole(t)
 	b.failing.Store(true)

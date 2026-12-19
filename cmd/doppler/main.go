@@ -26,7 +26,7 @@ commands:
   run        sync once and exit (1 if the sync failed)
   serve      sync on a schedule and serve /healthz and /status
 
-flags:
+flags (before or after the command):
   --config PATH   configuration file
 
 config: --config, else $DOPPLER_CONFIG, else /etc/doppler/doppler.yaml if present; DOPPLER_* env vars override
@@ -52,17 +52,23 @@ func runContext(ctx context.Context, args []string, env []string, stdout, stderr
 	fs.SetOutput(stderr)
 	fs.Usage = func() { _, _ = io.WriteString(stderr, usage) }
 	configFlag := fs.String("config", "", "configuration file")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
 	}
 	if fs.NArg() == 0 {
 		_, _ = io.WriteString(stderr, usage)
 		return exitUsage
 	}
 	cmd := fs.Arg(0)
+	// Flags may follow the command too (`doppler run --config FILE`); the flag package stops at
+	// the first non-flag, so the rest is parsed again. Anything left over is a mistake.
+	if code, ok := parseFlags(fs, fs.Args()[1:]); !ok {
+		return code
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "doppler: unexpected argument %q\n\n%s", fs.Arg(0), usage)
+		return exitUsage
+	}
 	if cmd == "version" {
 		_, _ = fmt.Fprintf(stdout, "doppler %s\n", version)
 		return exitOK
@@ -79,6 +85,20 @@ func runContext(ctx context.Context, args []string, env []string, stdout, stderr
 	default:
 		_, _ = fmt.Fprintf(stderr, "doppler: unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
+	}
+}
+
+// parseFlags parses args into fs. When it returns false, the command ends with the exit code:
+// 0 after --help, 2 for a bad flag (the flag package has already printed the error and usage).
+func parseFlags(fs *flag.FlagSet, args []string) (int, bool) {
+	err := fs.Parse(args)
+	switch {
+	case err == nil:
+		return exitOK, true
+	case errors.Is(err, flag.ErrHelp):
+		return exitOK, false
+	default:
+		return exitUsage, false
 	}
 }
 
