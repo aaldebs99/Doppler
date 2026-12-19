@@ -89,6 +89,41 @@ description = "golangci-lint with .golangci.yml over both Go modules; any findin
 # and resolves its exclusion paths relative to that file.
 run = ["golangci-lint run ./...", "cd tools/xtask && golangci-lint run ./..."]
 
+[tasks."lint:workflows"]
+description = "actionlint + zizmor over the GitHub workflows (CI gate)"
+# actionlint also shellchecks every `run:` block (shellcheck is on PATH via [tools]). zizmor runs
+# offline: its online audits need a GitHub token and network, and the gate must not.
+run = ["actionlint", "zizmor --offline .github/workflows"]
+
+[tasks."lint:shell"]
+description = "shellcheck every tracked *.sh file (CI gate)"
+# The repo may have no shell scripts; "nothing to check" is a pass, not an error.
+run = '''
+set -eu
+if [ -z "$(git ls-files '*.sh')" ]; then
+  echo "no tracked *.sh files; nothing to shellcheck"
+  exit 0
+fi
+git ls-files -z '*.sh' | xargs -0 shellcheck
+'''
+
+[tasks."lint:dockerfile"]
+description = "hadolint the Dockerfile (CI gate)"
+run = "hadolint Dockerfile"
+
+[tasks."lint:renovate"]
+description = "Validate .renovaterc.json5 with Renovate's own validator (CI gate; needs Docker)"
+# `--no-global`: given a filename, the validator otherwise checks it as SELF-HOSTED global config,
+# which accepts/rejects a different set of keys than a repository config. `--strict` also fails
+# on config that still works but needs migrating to current syntax.
+#
+# The validator comes from Renovate's own container image, pinned by version AND digest: an
+# unpinned image resolves whatever was published a minute ago, which is both a supply-chain hole
+# and a way for CI to go red with no commit. The image is Renovate exactly as it runs (re2
+# included, so regexes are checked the way Renovate evaluates them), and needs no node here. The
+# customManager in .renovaterc.json5 keeps the pin current. The repo is mounted read-only.
+run = 'docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/renovatebot/renovate:45.38.0@sha256:a1ea1f30a26c3d3ae6fdfcaa1698d715a7c6edb11a20da25f72b29ad39475979 renovate-config-validator --strict --no-global .renovaterc.json5'
+
 # ── Checks ────────────────────────────────────────────────────────────────────────────────────
 
 [tasks."check:tidy"]
@@ -160,8 +195,82 @@ description = "Build the static doppler binary into dist/ (CI gate)"
 # releases stamp it with -ldflags "-X main.version=…".
 run = "CGO_ENABLED=0 go build -trimpath -o dist/doppler ./cmd/doppler"
 
-# ── CI ────────────────────────────────────────────────────────────────────────────────────────
+[tasks."build:image"]
+description = "Build the container image doppler:dev from the Dockerfile (CI gate; needs Docker)"
+# The Dockerfile the release workflow builds for linux/amd64 + linux/arm64 and pushes; here for
+# the local platform only, into the local image store, so a broken Dockerfile fails CI rather than
+# a release.
+run = "docker build --build-arg VERSION=dev -t doppler:dev ."
+
+# ── Release ───────────────────────────────────────────────────────────────────────────────────
+
+[tasks."release:binaries"]
+description = "Cross-compile release archives and checksums.txt into dist/ (needs VERSION=vX.Y.Z)"
+# The release workflow runs this on a `v*.*.*` tag with VERSION set to the tag name, then uploads
+# dist/*.tar.gz and dist/checksums.txt to the GitHub Release. Each archive holds one static binary
+# named `doppler`. checksums.txt is in `sha256sum` format, so `sha256sum -c --ignore-missing
+# checksums.txt` verifies a download. Flags as in `build`, plus `-s -w` (no symbol table, no DWARF)
+# and the version stamp. Fails at once when VERSION is unset or empty.
+run = '''
+set -eu
+version="${VERSION:?set VERSION to the release tag, e.g. VERSION=v1.2.3 mise run release:binaries}"
+mkdir -p dist
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+  os="${target%/*}"
+  arch="${target#*/}"
+  name="doppler_${version}_${os}_${arch}"
+  rm -rf "dist/$name"
+  mkdir -p "dist/$name"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X main.version=${version}" -o "dist/$name/doppler" ./cmd/doppler
+  tar -C "dist/$name" -czf "dist/$name.tar.gz" doppler
+  rm -rf "dist/$name"
+  echo "built dist/$name.tar.gz"
+done
+cd dist
+sha256sum "doppler_${version}_"*.tar.gz > checksums.txt
+cat checksums.txt
+'''
+
+[tasks.changelog]
+description = "Render CHANGELOG.md from conventional commits (git-cliff, cliff.toml)"
+run = "git-cliff --output CHANGELOG.md"
+
+# ── The gate list ─────────────────────────────────────────────────────────────────────────────
 
 [tasks."ci:parity"]
 description = "Fail if ci.yml's `mise run` steps and [tasks.ci].depends differ (CI gate)"
 run = "go -C tools/xtask tool xtask ci-parity"
+
+[tasks.ci]
+description = "Everything CI runs. If this passes locally it passes in CI."
+# THIS LIST IS THE PARITY SOURCE: `ci:parity` requires it to equal the set of `mise run <task>`
+# steps in .github/workflows/ci.yml, in both directions. Add a gate in both places or neither.
+#
+# Ordered cheap-first so a human reading output sees fast failures first — but note that mise
+# runs `depends` IN PARALLEL (up to its `jobs` setting at once; this config sets none), so the
+# order is a scheduling hint, not a sequence. Consequences that are safe by design: concurrent go
+# commands share the module and build caches (the go command locks them); `build` writes dist/,
+# which oxfmt ignores; `build:image` writes only to Docker's image store. Nothing here may depend
+# on another gate having run first.
+#
+# `lint:renovate` and `build:image` need a running Docker daemon; `check:vuln` needs network.
+depends = [
+  "fmt:check",
+  "lint:workflows",
+  "lint:shell",
+  "lint:dockerfile",
+  "lint:renovate",
+  "ratchet:lines",
+  "ratchet:suppressions",
+  "ratchet:complexity",
+  "ratchet:pins",
+  "ci:parity",
+  "check:tidy",
+  "check:vuln",
+  "lint:go",
+  "ratchet:test",
+  "test:go",
+  "build",
+  "build:image",
+]

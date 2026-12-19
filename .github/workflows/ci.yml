@@ -1,0 +1,126 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+#
+# CI. Portable: runs unchanged on GitHub Actions and on Forgejo/Gitea Actions (act-based runners
+# that understand `ubuntu-latest`).
+#
+# EVERY GATE IS A ONE-LINE MISE TASK STEP. The commands live in .mise/config.toml, nowhere else,
+# and the set of tasks this file runs must equal `[tasks.ci].depends` there. The `ci:parity` task
+# (itself a gate below) fails the build if they drift in either direction. Adding a gate means
+# adding the task, one step here, and one entry in `[tasks.ci].depends`. (Comments in this file
+# avoid spelling out the step syntax, because the parity check greps for it.)
+#
+# Jobs split by what they need to warm up, not by topic:
+#   static  cheap checks; builds only tools/xtask (ratchets, parity), never Doppler itself.
+#           The Renovate validator runs from its container image on the runner's Docker.
+#   go      compiles Doppler: module tidiness, govulncheck, golangci-lint, tests, the binary
+#   image   builds the container image from the Dockerfile with the runner's Docker
+#   ci      one stable name to mark as the required status check in branch protection
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per PR (newer pushes cancel older ones); pushes to main each run to completion so
+  # every commit on main gets a verdict.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup mise
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          # Pin mise itself too, so a mise release can't change CI behaviour without a commit.
+          # Renovate's github-actions manager tracks this input.
+          version: 2026.12.9
+          # mise-action hands this to mise as MISE_GITHUB_TOKEN for api.github.com (since v5.1, only
+          # inside the action step; it is no longer exported to later steps). On a non-GitHub
+          # forge the job token is that forge's and would 401 there, so send none: installs come
+          # from the URLs pinned in .mise/mise.lock and do not need the API.
+          github_token: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+      - run: mise run fmt:check
+      - run: mise run lint:workflows
+      - run: mise run lint:shell
+      - run: mise run lint:dockerfile
+      - run: mise run lint:renovate
+      - run: mise run ratchet:lines
+      - run: mise run ratchet:suppressions
+      - run: mise run ratchet:complexity
+      - run: mise run ratchet:pins
+      - run: mise run ci:parity
+
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup mise
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          version: 2026.12.9
+          github_token: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+      - run: mise run check:tidy
+      - run: mise run check:vuln
+      - run: mise run lint:go
+      - run: mise run ratchet:test
+      - run: mise run test:go
+      - run: mise run build
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup mise
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          version: 2026.12.9
+          github_token: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+      - run: mise run build:image
+
+  # The single required status check. `if: always()` so it reports (red) even when a dependency
+  # failed or was cancelled — a skipped required check reads as "pending" forever on some forges,
+  # and as "passed" on others.
+  ci:
+    name: CI
+    needs: [static, go, image]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All jobs succeeded
+        env:
+          STATIC: ${{ needs.static.result }}
+          GO: ${{ needs.go.result }}
+          IMAGE: ${{ needs.image.result }}
+        run: |
+          echo "static=$STATIC go=$GO image=$IMAGE"
+          for result in "$STATIC" "$GO" "$IMAGE"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::a CI job did not succeed (static=$STATIC go=$GO image=$IMAGE)"
+              exit 1
+            fi
+          done

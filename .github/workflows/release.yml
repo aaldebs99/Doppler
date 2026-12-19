@@ -1,0 +1,114 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+#
+# Release. Pushing a `vX.Y.Z` tag publishes it (the `v` prefix is not optional: Go module
+# versions require it):
+#
+#   binaries  linux/darwin x amd64/arm64 archives and checksums.txt (`mise run release:binaries`)
+#             on a GitHub Release whose notes are the tag's git-cliff section (cliff.toml)
+#   image     ghcr.io/aaldebs99/doppler for linux/amd64 + linux/arm64, tagged X.Y.Z, X.Y and
+#             latest, with BuildKit provenance and SBOM attached and a GitHub build-provenance
+#             attestation pushed next to it
+#
+# Cut a release from a commit on main that CI passed: `git tag -a v1.2.3 -m v1.2.3`, then push the
+# tag. Unlike ci.yml this workflow is GitHub-only (GitHub Releases, ghcr.io, attestations).
+#
+# Least privilege: no permissions at the top level; each job asks for exactly what it writes. The
+# tag name reaches shell steps only through env vars, never by `${{ }}` interpolation into a
+# script body. Nothing here restores a cache: a release must not run anything an earlier
+# workflow run could have planted (cache poisoning).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+concurrency:
+  # Never cancel a release halfway through publishing; a second run for the same tag waits.
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    name: Binaries and GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the GitHub Release and upload its assets
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history and every tag: git-cliff finds the previous release from them.
+          fetch-depth: 0
+      - name: Setup mise
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          version: 2026.12.9
+          github_token: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+          cache: false
+      - name: Build the release archives
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: mise run release:binaries
+      - name: Render the release notes
+        run: git-cliff --latest --strip header -o dist/NOTES.md
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # --verify-tag: fail instead of creating the tag if it does not exist on the remote.
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt
+          --notes-file dist/NOTES.md --verify-tag
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # BuildKit fetches the tagged commit itself (Git build context, no checkout)
+      packages: write # push to ghcr.io
+      id-token: write # OIDC identity that Sigstore signs the attestation with
+      attestations: write # store the attestation on GitHub
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/aaldebs99/doppler
+          # vX.Y.Z -> X.Y.Z and X.Y. A prerelease tag (v1.2.0-rc.1) gets only its full version.
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          # `latest` is added for a non-prerelease semver tag only.
+          flavor: latest=auto
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # The Dockerfile cross-compiles on the runner's own platform, so arm64 needs no QEMU.
+          platforms: linux/amd64,linux/arm64
+          # The full tag, `v` included, as the release archives stamp it.
+          build-args: VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          provenance: mode=max
+          sbom: true
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/aaldebs99/doppler
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

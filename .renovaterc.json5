@@ -1,0 +1,239 @@
+{
+  // Renovate policy for Doppler. STANDALONE on purpose: no `local>` / `github>` preset extends
+  // beyond Renovate's own built-ins, so a fork works on any forge without access to anyone else's
+  // shared-config repo. Everything a shared preset would carry is vendored below.
+  //
+  // RULE ORDER MATTERS: packageRules are applied top to bottom and a LATER matching rule wins
+  // for every key it sets. The layout is therefore:
+  //   1. labels + semantic-commit wording (cosmetic, set per update type / manager)
+  //   2. automerge policy (broad)
+  //   3. toolchain groups (narrow; they override automerge back to manual)
+  //   4. manager-specific fixes (narrowest)
+  // Put a new broad rule above the groups, or it will silently undo them.
+  //
+  // Validate with `mise run lint:renovate` (a CI gate).
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    // Docker majors are off by default in config:recommended; base images need them.
+    "docker:enableMajor",
+    // `uses: owner/action@<full sha> # vX.Y.Z` — pin by digest, keep the semver comment current.
+    "helpers:pinGitHubActionDigestsToSemver",
+    ":dependencyDashboard",
+  ],
+  // The object form: the validator's strict mode fails the older flat `dependencyDashboardTitle`
+  // key as a config that needs migrating.
+  dependencyDashboard: { title: "Renovate Dashboard" },
+
+  // config:recommended extends `:ignoreModulesAndTests`, whose ignorePaths include `**/test/**`
+  // and `**/examples/**`: every pin in the e2e harness (test/e2e) would be silently skipped.
+  // Nothing in this repo is vendored or generated, so nothing is ignored.
+  ignorePaths: [],
+
+  // Renovate merges its own PRs, and only after reading every status check as green.
+  //
+  // automergeType "pr" (not "branch"): CI runs on `pull_request`, so a bare renovate/* branch
+  // never gets checks and a branch automerge would wait forever.
+  //
+  // platformAutomerge false: Renovate defaults it to TRUE, which asks the forge to "merge when
+  // checks succeed" in the same call that opens the PR. Some forges (Forgejo/Gitea) treat a base
+  // branch without a protected-branch rule as "checks passed" without reading a single status
+  // and merge within seconds, CI still pending. With it false, Renovate itself verifies the
+  // statuses on every platform.
+  automergeType: "pr",
+  platformAutomerge: false,
+
+  // Only rebase a Renovate branch when it actually CONFLICTS, not every time main moves.
+  // "behind-base-branch" force-rebases every open branch on each run, restarting CI each time; on
+  // a busy repo a branch is then never simultaneously up to date AND green when Renovate looks,
+  // so automerge never fires. A behind-but-clean branch still merges fine.
+  rebaseWhen: "conflicted",
+
+  // Supply-chain soak: nothing is proposed until it has been public for 3 days, so a compromised
+  // or broken release has time to be yanked first. Top-level, so it covers every manager — Go
+  // modules, mise tools, CI actions, the mise version CI installs and the validator image, all of
+  // which run code on every machine.
+  minimumReleaseAge: "3 days",
+
+  // Refresh .mise/mise.lock once a month. (The gomod manager has no lock file maintenance: go.sum
+  // moves with each module bump.)
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["before 4am on the first day of the month"],
+    automerge: true,
+  },
+
+  packageRules: [
+    // ── 1. Labels ──────────────────────────────────────────────────────────────────────────────
+    { matchUpdateTypes: ["major"], labels: ["type/major"] },
+    { matchUpdateTypes: ["minor"], labels: ["type/minor"] },
+    { matchUpdateTypes: ["patch"], labels: ["type/patch"] },
+    { matchUpdateTypes: ["digest"], labels: ["type/digest"] },
+
+    // ── 1. Semantic commits: `<type>(<scope>): update <topic> (v1 → v2)` ────────────────────
+    // Majors are breaking feats (`!`), minors feats, patch/digest fixes. cliff.toml groups the
+    // changelog on exactly these types.
+    {
+      matchUpdateTypes: ["major"],
+      semanticCommitType: "feat",
+      commitMessagePrefix: "{{semanticCommitType}}({{semanticCommitScope}})!:",
+      commitMessageExtra: "({{currentVersion}} → {{newVersion}})",
+    },
+    {
+      matchUpdateTypes: ["minor"],
+      semanticCommitType: "feat",
+      commitMessageExtra: "({{currentVersion}} → {{newVersion}})",
+    },
+    {
+      matchUpdateTypes: ["patch"],
+      semanticCommitType: "fix",
+      commitMessageExtra: "({{currentVersion}} → {{newVersion}})",
+    },
+    {
+      matchUpdateTypes: ["digest"],
+      semanticCommitType: "fix",
+      commitMessageExtra: "({{currentDigestShort}} → {{newDigestShort}})",
+    },
+    // Per-manager scopes. Tooling bumps (mise, CI actions) are chore/ci so they never read as
+    // product features or breaking changes; the `!` prefix is dropped for them too.
+    {
+      matchManagers: ["gomod"],
+      semanticCommitScope: "go",
+      commitMessageTopic: "module {{depName}}",
+    },
+    {
+      matchDatasources: ["docker"],
+      semanticCommitScope: "container",
+      commitMessageTopic: "image {{depName}}",
+    },
+    {
+      matchManagers: ["github-actions"],
+      semanticCommitType: "ci",
+      semanticCommitScope: "github-action",
+      commitMessageTopic: "action {{depName}}",
+      commitMessagePrefix: "{{semanticCommitType}}({{semanticCommitScope}}):",
+    },
+    {
+      matchManagers: ["mise"],
+      semanticCommitType: "chore",
+      semanticCommitScope: "mise",
+      commitMessageTopic: "tool {{depName}}",
+      commitMessagePrefix: "{{semanticCommitType}}({{semanticCommitScope}}):",
+    },
+
+    // ── 2. Automerge (after the soak, and only on green CI) ──────────────────────────────────
+    {
+      description: "Automerge patch + digest updates",
+      matchUpdateTypes: ["patch", "digest"],
+      automerge: true,
+    },
+    {
+      // Go modules are semver-disciplined (a breaking change needs a new major, which is a new
+      // import path) and every bump is gated by the full CI build + test + lint run, so minors
+      // automerge too. Container and tool minors stay manual.
+      description: "Automerge minor Go module updates",
+      matchManagers: ["gomod"],
+      matchUpdateTypes: ["minor"],
+      automerge: true,
+    },
+    {
+      // A bump can change what the module graph needs; `check:tidy` fails CI on any go.mod or
+      // go.sum that `go mod tidy` would rewrite, so tidy in the same commit.
+      description: "Run `go mod tidy` after every Go module update",
+      matchManagers: ["gomod"],
+      postUpdateOptions: ["gomodTidy"],
+    },
+
+    // ── 3. Toolchain groups: every pin of one tool moves in ONE PR, reviewed by a human ───────
+    // `mise run ratchet:pins` fails CI when these files disagree, so an ungrouped PR that bumps
+    // one of them could never go green. A groupName that matches nothing fails silently — the
+    // ratchet is what tells you the depNames below have drifted.
+    {
+      // .mise/config.toml `go` (mise manager), the `go` directive of go.mod and
+      // tools/xtask/go.mod (gomod manager, depName "go"), and the Dockerfile's `ARG GO_VERSION`
+      // (annotated-ARG customManager below, depName "golang").
+      description: "Go toolchain: mise pin, both go.mod go directives and the Dockerfile ARG together",
+      matchDepNames: ["go", "golang"],
+      groupName: "go toolchain",
+      automerge: false,
+    },
+
+    // ── 4. Manager-specific fixes ─────────────────────────────────────────────────────────────
+    {
+      // The Dockerfile's `FROM golang:${GO_VERSION}-trixie` cannot be written back through an
+      // ARG substitution; the ARG customManager below owns that pin.
+      description: "Dockerfile FROM lines using ARG-substituted golang are owned by the ARG manager",
+      matchManagers: ["dockerfile"],
+      matchDepNames: ["golang"],
+      enabled: false,
+    },
+    {
+      // gomod reads `go 1.27.5` with go-mod-directive versioning, as the range `^1.27.5`, so by
+      // default it leaves the directive alone until a Go release falls outside that range. The
+      // go toolchain group would then move mise and the Dockerfile without it, and ratchet:pins
+      // would fail the PR. "bump" moves the directive to every new Go release.
+      description: "Move the go.mod `go` directives with every Go release",
+      matchManagers: ["gomod"],
+      matchDepTypes: ["golang"],
+      rangeStrategy: "bump",
+    },
+  ],
+
+  customManagers: [
+    {
+      // Inline annotations for plain version strings in env/shell/YAML files:
+      //   # renovate: datasource=github-releases depName=foo/bar
+      //   FOO_VERSION=1.2.3        (or `foo_version: "1.2.3"`)
+      // The Dockerfile is deliberately NOT matched here; its own manager below owns its ARGs.
+      customType: "regex",
+      description: "Annotated `# renovate:` dependencies",
+      managerFilePatterns: ["/(^|/)\\.env(\\.[^/]+)?$/", "/\\.sh$/", "/\\.ya?ml$/"],
+      matchStrings: [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n.+(:\\s|=)(&\\S+\\s)?[\"']?(?<currentValue>[^\"'\\s]+)[\"']?",
+      ],
+      datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}github-releases{{/if}}",
+    },
+    {
+      // Annotated ARGs in the Dockerfile:
+      //   # renovate: datasource=docker depName=golang
+      //   ARG GO_VERSION=1.27.5
+      // depName "golang" puts GO_VERSION in the go toolchain group above; anything else annotated
+      // the same way is tracked on its own.
+      customType: "regex",
+      description: "Annotated ARG pins in the Dockerfile",
+      managerFilePatterns: ["/(^|/)Dockerfile$/"],
+      matchStrings: [
+        '#\\s*renovate:\\s*datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( versioning=(?<versioning>\\S+))?\\s*\\nARG\\s+\\S+="?(?<currentValue>[^"\\s]+)"?',
+      ],
+      datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}docker{{/if}}",
+      versioningTemplate: "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}",
+    },
+    {
+      // Container images pinned by tag AND digest in Go source (the e2e harness), annotated on
+      // the line above:
+      //   // renovate: datasource=docker depName=pihole/pihole
+      //   const piholeImage = "pihole/pihole:<tag>@sha256:<64 hex digits>"
+      // The tag and the digest are updated together.
+      customType: "regex",
+      description: "Annotated `// renovate:` image pins in Go source",
+      managerFilePatterns: ["/\\.go$/"],
+      matchStrings: [
+        '//\\s*renovate:\\s*datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( versioning=(?<versioning>\\S+))?\\s*\\n\\s*(const\\s+)?\\w+\\s*=\\s*"[^"\\s]+:(?<currentValue>[^"@:\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"',
+      ],
+      datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}docker{{/if}}",
+      versioningTemplate: "{{#if versioning}}{{{versioning}}}{{else}}docker{{/if}}",
+    },
+    {
+      // The validator image in the `lint:renovate` task, pinned by version and digest
+      // (`ghcr.io/renovatebot/renovate:<version>@sha256:<digest>`); both move together.
+      customType: "regex",
+      description: "Renovate validator image in .mise/config.toml",
+      managerFilePatterns: ["/^\\.mise/config\\.toml$/"],
+      matchStrings: [
+        "ghcr\\.io/renovatebot/renovate:(?<currentValue>[0-9][^@\\s\"']*)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      depNameTemplate: "ghcr.io/renovatebot/renovate",
+      datasourceTemplate: "docker",
+    },
+  ],
+}

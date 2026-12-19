@@ -1,0 +1,13 @@
+# Keep the build context small: the Dockerfile copies only go.mod, go.sum, cmd/ and internal/,
+# so everything else is excluded rather than shipped to the builder and hashed for nothing.
+.git
+dist
+test
+tools
+docs
+.github
+*.md
+.env*
+# Local-only working files (gitignored): agent worktrees are full checkouts.
+.claude
+.superpowers
