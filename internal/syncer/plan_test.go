@@ -562,6 +562,9 @@ func TestPlan_EmptyPrimaryGuard(t *testing.T) {
 	t.Parallel()
 	emptied := func(mutate func(*syncer.Snapshot)) syncer.Snapshot { s := fixture(); mutate(&s); return s }
 	defaultOnly := emptied(func(s *syncer.Snapshot) { s.Groups = s.Groups[:1]; s.Domains[0].Groups = []int{0} })
+	// withOld has a replica-only group that nothing references, so group protection cannot keep it:
+	// only the guard can stop its delete. (kids is listed by a surviving domain and would be kept.)
+	withOld := emptied(func(s *syncer.Snapshot) { s.Groups = append(s.Groups, grp(4, "old")) })
 	pruneAll := all(true)
 	pruneAll.AllowEmptyPrimary = true
 	tests := []struct {
@@ -571,24 +574,24 @@ func TestPlan_EmptyPrimaryGuard(t *testing.T) {
 		guarded          map[syncer.Kind]int
 		deletes          map[syncer.Kind]int
 	}{
-		{name: "groups: only Default", primary: defaultOnly, replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindGroups: 1}},
-		{name: "groups: none at all", primary: emptied(func(s *syncer.Snapshot) { s.Groups = nil }), replica: fixture(), opts: without(all(true), syncer.KindDomains), guarded: map[syncer.Kind]int{syncer.KindGroups: 1}},
+		{name: "groups: only Default", primary: defaultOnly, replica: withOld, opts: all(true), guarded: map[syncer.Kind]int{syncer.KindGroups: 2}},
+		{name: "groups: none at all", primary: emptied(func(s *syncer.Snapshot) { s.Groups = nil }), replica: withOld, opts: without(all(true), syncer.KindDomains), guarded: map[syncer.Kind]int{syncer.KindGroups: 2}},
 		{name: "domains", primary: emptied(func(s *syncer.Snapshot) { s.Domains = nil }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindDomains: 2}},
 		{name: "hosts", primary: emptied(func(s *syncer.Snapshot) { s.Hosts = cfg() }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindHosts: 1}},
 		{name: "cnames", primary: emptied(func(s *syncer.Snapshot) { s.CNAMEs = cfg() }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindCNAMEs: 1}},
 		{
-			name: "every kind", primary: onlyDefault(), replica: fixture(), opts: all(true),
-			guarded: map[syncer.Kind]int{syncer.KindGroups: 1, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
+			name: "every kind", primary: onlyDefault(), replica: withOld, opts: all(true),
+			guarded: map[syncer.Kind]int{syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
 		},
 		{
 			name: "other kinds still prune", primary: emptied(func(s *syncer.Snapshot) { s.Domains = nil; s.Hosts = cfg("10.0.0.6 new.lan") }), replica: fixture(), opts: all(true),
 			guarded: map[syncer.Kind]int{syncer.KindDomains: 2}, deletes: map[syncer.Kind]int{syncer.KindHosts: 1},
 		},
 		{
-			name: "allowEmptyPrimary overrides", primary: onlyDefault(), replica: fixture(), opts: pruneAll,
-			deletes: map[syncer.Kind]int{syncer.KindGroups: 1, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
+			name: "allowEmptyPrimary overrides", primary: onlyDefault(), replica: withOld, opts: pruneAll,
+			deletes: map[syncer.Kind]int{syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
 		},
-		{name: "prune off", primary: onlyDefault(), replica: fixture(), opts: all(false)},
+		{name: "prune off", primary: onlyDefault(), replica: withOld, opts: all(false)},
 		{name: "replica empty too", primary: onlyDefault(), replica: onlyDefault(), opts: all(true)},
 	}
 	for _, tt := range tests {
