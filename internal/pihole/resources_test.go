@@ -186,9 +186,38 @@ func TestConfigArray_ReadsValuesAndEnvFlag(t *testing.T) {
 }
 
 func TestConfigArray_UnexpectedShape(t *testing.T) {
-	c, _ := resourceClient(t, 200, `{"config":{"dns":{}}}`)
-	if _, err := c.ConfigArray(context.Background(), PathDNSHosts); err == nil {
-		t.Error("want error")
+	wrap := func(node string) string { return `{"config":{"dns":{"hosts":` + node + `}}}` }
+	cases := []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"missing parent", `{"config":{"dns":{}}}`, true},
+		{"missing value", wrap(`{"flags":{"env_var":false}}`), true},
+		{"null value", wrap(`{"value":null,"flags":{"env_var":false}}`), true},
+		{"missing flags", wrap(`{"value":[]}`), true},
+		{"flags without env_var", wrap(`{"value":[],"flags":{"restart_dnsmasq":false}}`), true},
+		{"empty value ok", wrap(`{"value":[],"flags":{"env_var":false}}`), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := resourceClient(t, 200, tc.body)
+			a, err := c.ConfigArray(context.Background(), PathDNSHosts)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && (a.Values == nil || len(a.Values) != 0) {
+				t.Errorf("a = %+v", a)
+			}
+		})
+	}
+}
+
+func TestConfigReadOnly_MissingKey(t *testing.T) {
+	for _, body := range []string{`{"config":{"misc":{}}}`, `{"config":{"misc":{"readOnly":null}}}`} {
+		c, _ := resourceClient(t, 200, body)
+		if _, err := c.ConfigReadOnly(context.Background()); err == nil {
+			t.Errorf("body %s: want error", body)
+		}
 	}
 }
 

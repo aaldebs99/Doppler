@@ -3,6 +3,7 @@ package pihole
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -62,19 +63,21 @@ func (c *Client) ConfigArray(ctx context.Context, p ConfigPath) (ConfigArray, er
 		return ConfigArray{}, err
 	}
 	var d struct {
-		Value []string `json:"value"`
-		Flags struct {
-			EnvVar bool `json:"env_var"`
+		Value *[]string `json:"value"`
+		Flags *struct {
+			EnvVar *bool `json:"env_var"`
 		} `json:"flags"`
 	}
 	if err := json.Unmarshal(node, &d); err != nil {
 		return ConfigArray{}, fmt.Errorf("pihole: GET /config/%s: decode response: %w", p, err)
 	}
-	vals := d.Value
-	if vals == nil {
-		vals = []string{}
+	if d.Value == nil || *d.Value == nil {
+		return ConfigArray{}, fmt.Errorf("pihole: GET /config/%s: unexpected response: missing value", p)
 	}
-	return ConfigArray{Values: vals, EnvVar: d.Flags.EnvVar}, nil
+	if d.Flags == nil || d.Flags.EnvVar == nil {
+		return ConfigArray{}, fmt.Errorf("pihole: GET /config/%s: unexpected response: missing flags.env_var", p)
+	}
+	return ConfigArray{Values: *d.Value, EnvVar: *d.Flags.EnvVar}, nil
 }
 
 // ConfigReadOnly reports misc.readOnly.
@@ -83,11 +86,14 @@ func (c *Client) ConfigReadOnly(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var ro bool
+	var ro *bool
 	if err := json.Unmarshal(node, &ro); err != nil {
 		return false, fmt.Errorf("pihole: GET /config/misc/readOnly: decode response: %w", err)
 	}
-	return ro, nil
+	if ro == nil {
+		return false, errors.New("pihole: GET /config/misc/readOnly: unexpected response: null readOnly")
+	}
+	return *ro, nil
 }
 
 func restartQuery(restart bool) url.Values {
