@@ -62,6 +62,12 @@ linters:
       - path: ^cmd/doppler/
         linters:
           - forbidigo
+      # tls_skip_verify is an explicit user opt-in for self-signed Pi-holes (default off). gosec
+      # flags any non-constant InsecureSkipVerify, so G402 is waived for this one line's file only.
+      - path: ^internal/pihole/client\.go$
+        linters:
+          - gosec
+        text: "G402"
 
 issues:
   # Report every finding, not the first 50 per linter / 3 identical ones.
