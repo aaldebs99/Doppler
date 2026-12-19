@@ -310,9 +310,10 @@ func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 			kept:   []syncer.KeptGroup{{Name: "local", Clients: 1}},
 		},
 		{
-			name:   "surviving domain",
-			mutate: func(s *syncer.Snapshot) { s.Domains[1].Groups = []int{0, 9} },
-			kept:   []syncer.KeptGroup{{Name: "local", Domains: 1}},
+			// The plan takes the domain out of the group before it deletes groups.
+			name:    "domain the plan updates out of the group",
+			mutate:  func(s *syncer.Snapshot) { s.Domains[1].Groups = []int{0, 9} },
+			deletes: []syncer.GroupItem{gi("local")},
 		},
 		{
 			name:    "domain kept because domains are not synced",
@@ -330,10 +331,11 @@ func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 			mutate: func(s *syncer.Snapshot) {
 				s.AdLists = []pihole.AdList{adlist(9, 9), adlist(9), adlist(0)}
 				s.Clients = []pihole.ClientEntry{{Client: "10.0.0.20", Groups: []int{0, 9}}}
-				s.Domains[1].Groups = []int{0, 9}
+				s.Domains[1].Groups = []int{0, 9, 9}
 				s.Domains = append(s.Domains, dom(deny, exact, "local.example", 9))
 			},
-			kept: []syncer.KeptGroup{{Name: "local", AdLists: 2, Clients: 1, Domains: 1}},
+			disable: []syncer.Kind{syncer.KindDomains},
+			kept:    []syncer.KeptGroup{{Name: "local", AdLists: 2, Clients: 1, Domains: 2}},
 		},
 		{
 			name: "kept sorted by name",
@@ -358,6 +360,35 @@ func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 				t.Errorf("kept = %+v, want %+v", got.Kept, tt.kept)
 			}
 		})
+	}
+}
+
+// A group the primary deleted together with its last domain membership goes in the same run: the
+// domain update unlinks it first, so the group is not still in use when protection counts.
+func TestPlan_GroupDeletedWithItsMembershipInOneRun(t *testing.T) {
+	t.Parallel()
+	primary := fixture()
+	replica := fixture()
+	replica.Groups = append(replica.Groups, grp(5, "old"))
+	replica.Domains[0].Groups = []int{0, 1, 5}
+
+	got := syncer.Plan(primary, replica, all(true))
+	if want := []syncer.GroupItem{gi("old")}; !slices.Equal(got.Groups.Deletes, want) {
+		t.Errorf("group deletes = %+v, want %+v", got.Groups.Deletes, want)
+	}
+	checkPlan(t, syncer.KindDomains, got.Domains, diff.Plan[syncer.DomainItem]{Updates: []diff.Update[syncer.DomainItem]{{
+		Old: item(deny, exact, "ads.example", "Default", "kids", "old"),
+		New: item(deny, exact, "ads.example", "Default", "kids"),
+	}}})
+	if len(got.Kept) > 0 {
+		t.Errorf("kept = %+v, want none", got.Kept)
+	}
+
+	// An adlist still keeps the group, and the domain that is about to leave it is not counted.
+	replica.AdLists = []pihole.AdList{{Address: "https://lists.example/a.txt", Groups: []int{5}}}
+	withList := syncer.Plan(primary, replica, all(true))
+	if want := []syncer.KeptGroup{{Name: "old", AdLists: 1}}; !slices.Equal(withList.Kept, want) {
+		t.Errorf("with an adlist: kept = %+v, want %+v", withList.Kept, want)
 	}
 }
 
@@ -528,34 +559,65 @@ func TestPlan_DisabledKindsEmpty(t *testing.T) {
 	})
 }
 
+// With group sync off the replica's groups are its own. A synced domain's membership is the
+// primary's, mapped by name onto the groups the replica has (a name it lacks is dropped with a
+// warning), plus the replica's own memberships in groups the primary does not have.
 func TestPlan_GroupsDisabledFiltersMembership(t *testing.T) {
 	t.Parallel()
-	primary := fixture()
-	primary.Groups = append(primary.Groups, grp(2, "guests"))
-	primary.Domains = append(primary.Domains, dom(allow, exact, "games.example", 1, 2))
-	replica := fixture()
-	replica.Groups = []pihole.Group{grp(0, "Default")}
-	replica.Domains = nil
 	opts := without(all(true), syncer.KindGroups)
+	t.Run("primary groups missing on the replica are left out", func(t *testing.T) {
+		t.Parallel()
+		primary := fixture()
+		primary.Groups = append(primary.Groups, grp(2, "guests"))
+		primary.Domains = append(primary.Domains, dom(allow, exact, "games.example", 1, 2))
+		replica := fixture()
+		replica.Groups = []pihole.Group{grp(0, "Default")}
+		replica.Domains = nil
 
-	got := syncer.Plan(primary, replica, opts)
-	checkPlan(t, syncer.KindDomains, got.Domains, diff.Plan[syncer.DomainItem]{Adds: []syncer.DomainItem{
-		item(allow, exact, "games.example"),
-		item(allow, regex, `^ok\.`, "Default"),
-		item(deny, exact, "ads.example", "Default"),
-	}})
-	wantWarnings := []string{
-		`group sync is disabled and group "guests" does not exist on the replica: it is left out of domain memberships`,
-		`group sync is disabled and group "kids" does not exist on the replica: it is left out of domain memberships`,
-	}
-	if !slices.Equal(got.Warnings, wantWarnings) {
-		t.Errorf("warnings = %q, want %q", got.Warnings, wantWarnings)
-	}
+		got := syncer.Plan(primary, replica, opts)
+		checkPlan(t, syncer.KindDomains, got.Domains, diff.Plan[syncer.DomainItem]{Adds: []syncer.DomainItem{
+			item(allow, exact, "games.example"),
+			item(allow, regex, `^ok\.`, "Default"),
+			item(deny, exact, "ads.example", "Default"),
+		}})
+		wantWarnings := []string{
+			`group sync is disabled and group "guests" does not exist on the replica: it is left out of domain memberships`,
+			`group sync is disabled and group "kids" does not exist on the replica: it is left out of domain memberships`,
+		}
+		if !slices.Equal(got.Warnings, wantWarnings) {
+			t.Errorf("warnings = %q, want %q", got.Warnings, wantWarnings)
+		}
 
-	replica.Domains = []pihole.Domain{dom(deny, exact, "ads.example", 0), dom(allow, regex, `^ok\.`, 0), dom(allow, exact, "games.example")}
-	if again := syncer.Plan(primary, replica, opts); !again.Empty() {
-		t.Errorf("second plan on the synced replica: want empty, got %+v", again)
-	}
+		replica.Domains = []pihole.Domain{dom(deny, exact, "ads.example", 0), dom(allow, regex, `^ok\.`, 0), dom(allow, exact, "games.example")}
+		if again := syncer.Plan(primary, replica, opts); !again.Empty() {
+			t.Errorf("second plan on the synced replica: want empty, got %+v", again)
+		}
+	})
+	t.Run("replica-only memberships survive", func(t *testing.T) {
+		t.Parallel()
+		primary := fixture()
+		primary.Groups = append(primary.Groups, grp(2, "guests"))
+		replica := fixture()
+		// local exists only on the replica, so the replica's memberships in it stay. guests exists
+		// on both and the primary's ads.example is not in it, so that membership goes. kids is on
+		// both and the primary's ads.example is in it.
+		replica.Groups = append(replica.Groups, grp(7, "local"), grp(8, "guests"))
+		replica.Domains = []pihole.Domain{dom(deny, exact, "ads.example", 0, 1, 7, 8), dom(allow, regex, `^ok\.`, 0, 7)}
+
+		got := syncer.Plan(primary, replica, opts)
+		checkPlan(t, syncer.KindDomains, got.Domains, diff.Plan[syncer.DomainItem]{Updates: []diff.Update[syncer.DomainItem]{{
+			Old: item(deny, exact, "ads.example", "Default", "guests", "kids", "local"),
+			New: item(deny, exact, "ads.example", "Default", "kids", "local"),
+		}}})
+		if len(got.Warnings) > 0 {
+			t.Errorf("warnings = %q, want none", got.Warnings)
+		}
+
+		replica.Domains[0].Groups = []int{0, 1, 7}
+		if again := syncer.Plan(primary, replica, opts); !again.Empty() {
+			t.Errorf("second plan on the synced replica: want empty, got %+v", again)
+		}
+	})
 }
 
 func TestPlan_EmptyPrimaryGuard(t *testing.T) {

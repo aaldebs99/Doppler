@@ -91,14 +91,47 @@ func groupItems(groups []pihole.Group) []GroupItem {
 func (p *planner) domains(primary, replica Snapshot) diff.Plan[DomainItem] {
 	want := p.primaryDomains(primary, replica.Groups)
 	have := replicaDomains(replica)
+	if !p.opts.Kinds[KindGroups] {
+		want = keepLocalMemberships(want, have, groupNameSet(primary.Groups))
+	}
 	prune := p.prune(KindDomains, len(want), len(have))
 	return diff.Compute(want, have, domainKey, sameDomain, prune)
+}
+
+// keepLocalMemberships adds to each wanted domain the replica's own memberships in groups the
+// primary does not have. With group sync off the replica's groups are its own, so syncing a
+// domain must not take it out of one; the primary still decides every group it knows.
+func keepLocalMemberships(want, have []DomainItem, onPrimary map[string]bool) []DomainItem {
+	local := make(map[string][]string, len(have))
+	for _, d := range have {
+		k := domainKey(d)
+		if _, seen := local[k]; seen {
+			// Only a key's first occurrence is matched by diff.
+			continue
+		}
+		var own []string
+		for _, g := range d.Groups {
+			if !onPrimary[g] {
+				own = append(own, g)
+			}
+		}
+		local[k] = own
+	}
+	out := make([]DomainItem, 0, len(want))
+	for _, d := range want {
+		groups := slices.Concat(d.Groups, local[domainKey(d)])
+		slices.Sort(groups)
+		d.Groups = slices.Compact(groups)
+		out = append(out, d)
+	}
+	return out
 }
 
 // primaryDomains turns the primary's domains into items, naming groups through the primary's
 // groups; an ID that names no group is dropped with a warning. When groups are not synced, a name
 // the replica lacks is dropped as well, with one warning per name: the replica could never hold
-// that membership, so keeping it would plan the same update on every run.
+// that membership, so keeping it would plan the same update on every run. (keepLocalMemberships
+// then adds the replica's own memberships.)
 func (p *planner) primaryDomains(primary Snapshot, replicaGroups []pihole.Group) []DomainItem {
 	names := groupNamesByID(primary.Groups)
 	filter := !p.opts.Kinds[KindGroups]
@@ -149,9 +182,10 @@ func (p *planner) config(c configKind, primary, replica pihole.ConfigArray, read
 	return diff.Compute(want, have, configEntryKey, sameConfigEntry, prune)
 }
 
-// protectGroups takes out of the group deletes every replica-only group the replica still uses:
-// listed by an adlist, a client, or a domain this plan does not delete. Deleting it would silently
-// unlink the replica's own adlists and clients. Each kept group is recorded with its use counts.
+// protectGroups takes out of the group deletes every replica-only group the replica still uses
+// once this plan is applied: listed by an adlist, a client, or a domain as the plan leaves it.
+// Deleting it would silently unlink the replica's own adlists and clients. Each kept group is
+// recorded with its use counts.
 func (p *planner) protectGroups(replica Snapshot) {
 	if len(p.out.Groups.Deletes) == 0 {
 		return
@@ -162,7 +196,7 @@ func (p *planner) protectGroups(replica Snapshot) {
 	}
 	adLists := usage(replica.AdLists, func(l pihole.AdList) []int { return l.Groups })
 	clients := usage(replica.Clients, func(c pihole.ClientEntry) []int { return c.Groups })
-	domains := usage(survivingDomains(replica.Domains, p.out.Domains.Deletes), func(d pihole.Domain) []int { return d.Groups })
+	domains := domainUsage(replica.Domains, p.out.Domains, ids)
 	var deletes []GroupItem
 	// Deletes are sorted by name, so Kept is too.
 	for _, g := range p.out.Groups.Deletes {
@@ -188,6 +222,33 @@ func usage[T any](entries []T, groupsOf func(T) []int) map[int]int {
 		}
 	}
 	return n
+}
+
+// domainUsage counts, per replica group ID, the replica's domains that list the group once plan is
+// applied: a domain the plan updates by its new memberships, one it deletes not at all, and any
+// other as it is now. Counting the old memberships of an updated domain would keep a group the
+// same run is unlinking, so a group deleted on the primary would take two runs to go.
+func domainUsage(domains []pihole.Domain, plan diff.Plan[DomainItem], ids map[string]int) map[int]int {
+	updated := make(map[string][]int, len(plan.Updates))
+	for _, u := range plan.Updates {
+		var groups []int
+		for _, name := range u.New.Groups {
+			if id, ok := ids[name]; ok {
+				groups = append(groups, id)
+			}
+		}
+		updated[domainKey(u.New)] = groups
+	}
+	return usage(survivingDomains(domains, plan.Deletes), func(d pihole.Domain) []int {
+		k := domainKeyOf(d.Type, d.Kind, d.Domain)
+		groups, ok := updated[k]
+		if !ok {
+			return d.Groups
+		}
+		// diff updates a key's first occurrence only.
+		delete(updated, k)
+		return groups
+	})
 }
 
 // survivingDomains returns the replica's domains that deletes leaves in place. diff matches only
