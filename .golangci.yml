@@ -5,6 +5,12 @@
 # code, or the linter is reconfigured here for everyone, with a comment saying why.
 version: "2"
 
+run:
+  # test/e2e is behind the `e2e` build tag (it needs Docker); without the tag the linter would see
+  # an empty package there and check nothing.
+  build-tags:
+    - e2e
+
 formatters:
   enable:
     # A strict superset of gofmt.
@@ -68,6 +74,14 @@ linters:
         linters:
           - gosec
         text: "G402"
+      # The e2e harness exists to run subprocesses: the docker CLI, `go build`, and the doppler
+      # binary it just built, with arguments it assembles itself from constants, random names and
+      # temp paths. There is no untrusted input, so G204 (subprocess launched with a variable) is
+      # waived for test/e2e only.
+      - path: ^test/e2e/
+        linters:
+          - gosec
+        text: "G204"
 
 issues:
   # Report every finding, not the first 50 per linter / 3 identical ones.

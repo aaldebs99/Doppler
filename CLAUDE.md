@@ -11,8 +11,8 @@ environment overrides, run once or as a daemon. Tools and tasks all come from mi
 ## Definition of done
 
 **`mise run ci` passes.** It runs exactly the gates CI runs (`ci:parity` enforces this). Do not
-call a change done while any of them is red. Run a single gate with `mise run <task>`. Two of the
-gates (`lint:renovate`, `build:image`) need a running Docker daemon.
+call a change done while any of them is red. Run a single gate with `mise run <task>`. Three of
+the gates (`lint:renovate`, `test:e2e`, `build:image`) need a running Docker daemon.
 
 ## Layout
 

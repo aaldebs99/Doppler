@@ -13,6 +13,7 @@
 #   static  cheap checks; builds only tools/xtask (ratchets, parity), never Doppler itself.
 #           The Renovate validator runs from its container image on the runner's Docker.
 #   go      compiles Doppler: module tidiness, govulncheck, golangci-lint, tests, the binary
+#   e2e     syncs between real Pi-hole containers on the runner's Docker
 #   image   builds the container image from the Dockerfile with the runner's Docker
 #   ci      one stable name to mark as the required status check in branch protection
 name: CI
@@ -85,6 +86,22 @@ jobs:
       - run: mise run test:go
       - run: mise run build
 
+  e2e:
+    name: End-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup mise
+        uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+        with:
+          version: 2026.12.9
+          github_token: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+      - run: mise run test:e2e
+
   image:
     name: Container image
     runs-on: ubuntu-latest
@@ -106,7 +123,7 @@ jobs:
   # and as "passed" on others.
   ci:
     name: CI
-    needs: [static, go, image]
+    needs: [static, go, e2e, image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -115,12 +132,13 @@ jobs:
         env:
           STATIC: ${{ needs.static.result }}
           GO: ${{ needs.go.result }}
+          E2E: ${{ needs.e2e.result }}
           IMAGE: ${{ needs.image.result }}
         run: |
-          echo "static=$STATIC go=$GO image=$IMAGE"
-          for result in "$STATIC" "$GO" "$IMAGE"; do
+          echo "static=$STATIC go=$GO e2e=$E2E image=$IMAGE"
+          for result in "$STATIC" "$GO" "$E2E" "$IMAGE"; do
             if [ "$result" != "success" ]; then
-              echo "::error::a CI job did not succeed (static=$STATIC go=$GO image=$IMAGE)"
+              echo "::error::a CI job did not succeed (static=$STATIC go=$GO e2e=$E2E image=$IMAGE)"
               exit 1
             fi
           done
