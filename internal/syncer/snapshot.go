@@ -44,10 +44,10 @@ type ConfigEntry struct {
 // KeptGroup is a replica-only group that prune left in place because the replica still uses it,
 // with the number of adlists, clients and surviving domains that reference it.
 type KeptGroup struct {
-	Name    string
-	AdLists int
-	Clients int
-	Domains int
+	Name    string `json:"name"`
+	AdLists int    `json:"adLists"`
+	Clients int    `json:"clients"`
+	Domains int    `json:"domains"`
 }
 
 // PlanOptions selects the kinds to plan and how replica-only entries are treated.

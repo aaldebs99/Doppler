@@ -2,6 +2,7 @@ package pihole
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,5 +63,20 @@ func TestClient_Version(t *testing.T) {
 	}
 	if v.Major != 6 || v.Minor != 9 {
 		t.Errorf("version = %+v", v)
+	}
+}
+
+func TestClient_VersionUnparsableKeepsRaw(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"version":{"ftl":{"local":{"version":"vDev-1a2b3c4"}}}}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(t, Options{BaseURL: srv.URL})
+	v, err := c.Version(context.Background())
+	if !errors.Is(err, ErrUnparsableVersion) {
+		t.Fatalf("err = %v, want ErrUnparsableVersion", err)
+	}
+	if v.Raw != "vDev-1a2b3c4" {
+		t.Errorf("Raw = %q, want the server's string", v.Raw)
 	}
 }
