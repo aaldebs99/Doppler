@@ -107,7 +107,11 @@ type replicaRun struct {
 func (s *Syncer) syncReplica(ctx context.Context, inst config.Instance, primary Snapshot) ReplicaReport {
 	r := &replicaRun{
 		s: s, url: inst.URL, log: s.log.With("replica", inst.URL),
-		rep: &ReplicaReport{URL: inst.URL, Counts: map[Kind]Counts{}, Guarded: map[Kind]int{}, Skipped: map[Kind]string{}},
+		// Every collection starts empty, not nil, so the JSON report holds [] and {} but never null.
+		rep: &ReplicaReport{
+			URL: inst.URL, Counts: map[Kind]Counts{}, Kept: []KeptGroup{}, Guarded: map[Kind]int{},
+			Skipped: map[Kind]string{}, Warnings: []string{}, Errors: []string{},
+		},
 	}
 	r.sync(ctx, inst, primary)
 	r.summary()
@@ -215,7 +219,7 @@ func (r *replicaRun) record(p ReplicaPlan) {
 			r.fail(fmt.Sprintf("refusing to prune %s on %s: primary has none, replica has %d (set prune.allowEmptyPrimary to allow)", k, r.url, n))
 		}
 	}
-	r.rep.Kept = p.Kept
+	r.rep.Kept = append(r.rep.Kept, p.Kept...)
 	for _, g := range p.Kept {
 		r.log.Info("kept group: still used on the replica", "group", g.Name, "adLists", g.AdLists, "clients", g.Clients, "domains", g.Domains)
 	}

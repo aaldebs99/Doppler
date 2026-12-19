@@ -323,3 +323,23 @@ func TestReport_JSONShape(t *testing.T) {
 		t.Errorf("failed-primary report has no primaryError: %s", raw)
 	}
 }
+
+// An empty collection is always [] or {} in the report, never null, so that consumers of /status
+// and the webhooks need no null checks.
+func TestReport_EmptyCollectionsAreNotNull(t *testing.T) {
+	_, _, fl := pair(fixture(), fixture())
+	rep, _ := runOnce(t, testConfig(replicaURL), fl)
+	wantClean(t, rep)
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := firstOf(t, field(t, raw, "replicas"))
+	for name, want := range map[string]string{
+		"counts": "{}", "guarded": "{}", "skipped": "{}", "kept": "[]", "warnings": "[]", "errors": "[]",
+	} {
+		if got := string(field(t, r, name)); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+}
