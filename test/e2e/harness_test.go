@@ -27,6 +27,11 @@ import (
 // piholeImage is the Pi-hole under test, pinned by version and digest. It comes from Docker Hub,
 // where Renovate gets the release dates its 3-day soak needs.
 //
+// jacklul/pihole is the official Pi-hole image with pihole-updatelists added on top: the same FTL
+// and the same API, which is all Doppler talks to. It is what the maintainer runs in production,
+// so the tests exercise the Pi-hole Doppler actually syncs. The official pihole/pihole image would
+// work the same here.
+//
 // renovate: datasource=docker depName=jacklul/pihole
 const piholeImage = "jacklul/pihole:2026.11.0@sha256:477bcfdc5d6f32d8dc67ba0a0d71e154197dbabbc1be632f0aaf085102276223"
 
