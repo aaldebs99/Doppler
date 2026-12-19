@@ -1,3 +1,33 @@
+# Build output (`mise run build` writes dist/doppler)
+/dist/
+
+# End-to-end test scratch space: per-run Pi-hole state and generated configs
+/test/e2e/tmp/
+
+# Test coverage profile (go test -coverprofile)
+coverage.out
+
+# Local environment and per-developer mise overrides
+.env
+.env.*
+!.env.example
+.mise.local.toml
+mise.local.toml
+.mise/config.local.toml
+.mise/mise.local.lock
+
+# Editors and OS cruft
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*~
+.DS_Store
+
+# Claude Code agent worktrees: full checkouts that formatters and ratchets must not scan
+/.claude/worktrees/
+
 # Superpowers working files (design specs, plans, SDD ledgers): local only, never committed
 /docs/superpowers/
 /.superpowers/

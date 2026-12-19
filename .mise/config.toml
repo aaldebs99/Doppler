@@ -1,0 +1,119 @@
+# mise is the single source of truth for toolchains AND tasks — in dev shells and in CI alike.
+#
+#   Onboard:          mise trust && mise install   (tools, git hooks, blame config)
+#   Run a task:       mise run test:go
+#   List all tasks:   mise tasks
+#   Definition of done: `mise run ci` — it runs exactly the gates .github/workflows/ci.yml runs
+#   (`mise run ci:parity` enforces that the two lists never drift).
+#
+# Every CI step is `run: mise run <task>`, so there is no second copy of any command to keep in
+# sync. Task bodies run under `sh` (dash on Debian/Ubuntu runners), so they must be POSIX: no
+# `[[ ]]`, no `<(...)`, no `pipefail`.
+
+[tools]
+# Exact pins everywhere. Renovate (.renovaterc.json5) bumps them, `mise lock` records the
+# resolved URL + checksum per platform in .mise/mise.lock, and CI installs with `--locked`.
+#
+# go must equal the `go` directive of every go.mod (the root module and tools/xtask) and the
+# Dockerfile's `ARG GO_VERSION`. `mise run ratchet:pins` enforces it.
+go = "1.27.5"
+# Prebuilt release binaries via aqua, never `go install`, wherever upstream publishes them:
+# onboarding should not spend minutes compiling dev tools from source.
+#
+# Go formatter (gofumpt + goimports) and linter in one binary; configured in .golangci.yml.
+golangci-lint = "2.16.0"
+# The exception: govulncheck publishes no binaries, so the go backend builds it with the pinned
+# go above. It is small; the build takes seconds.
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
+# Formatter for everything that is not Go — JSON, Markdown, YAML, TOML. Honors .prettierignore.
+# The standalone binary from oxc's GitHub releases, not the npm package, so no node toolchain.
+"aqua:oxc-project/oxc/oxfmt" = "0.83.0"
+# Git hooks; definitions live in .lefthook.toml, installed by the postinstall hook below.
+lefthook = "2.3.3"
+shellcheck = "0.12.0"
+actionlint = "1.7.12"
+# Fully-qualified so mise never falls back to the registry's `cargo:zizmor` source build.
+"aqua:zizmorcore/zizmor" = "1.33.1"
+hadolint = "2.16.1"
+# Renders CHANGELOG.md from conventional commits (cliff.toml). `mise run changelog`.
+git-cliff = "2.14.2"
+
+[settings]
+# Maintain .mise/mise.lock: the exact resolved version, download URL and checksum per platform,
+# so every machine and every CI runner installs byte-identical toolchains. Load-bearing — CI's
+# mise-action adds `--locked` when the lockfile exists, which FAILS rather than resolving when a
+# tool is missing from it. After editing [tools], regenerate for every platform and commit:
+#
+#   mise lock --platform linux-x64,linux-arm64,macos-x64,macos-arm64
+#
+# (The pre-commit hook runs `mise lock` when this file is staged; it refreshes the platforms
+# already present in the lockfile.)
+lockfile = true
+
+# Runs after `mise install`: installs the git hooks and points `git blame` at
+# .git-blame-ignore-revs. Both are idempotent.
+#
+# Skipped in CI (`CI` or `GITHUB_ACTIONS` set — Forgejo/Gitea runners set GITHUB_ACTIONS too):
+# git hooks are meaningless there.
+#
+# `[hooks]`, not `[settings]`: mise only warns "unknown field" for `settings.postinstall` and
+# does nothing, which looks exactly like a hook that ran and found nothing to do.
+#
+# `enter` closes the gap `postinstall` leaves: postinstall fires only on an explicit `mise install`,
+# so a fresh clone whose tools are already cached (they auto-install on `mise run` or via
+# `mise activate`) would keep only git's `.sample` hooks. Entering the directory in an activated
+# shell installs them; `check-install` keeps every later `cd` silent and write-free.
+[hooks]
+enter = "[ -n \"${CI:-}${GITHUB_ACTIONS:-}\" ] || lefthook check-install || lefthook install"
+postinstall = "[ -n \"${CI:-}${GITHUB_ACTIONS:-}\" ] || { lefthook install && git config blame.ignoreRevsFile .git-blame-ignore-revs; }"
+
+# ── Formatting ────────────────────────────────────────────────────────────────────────────────
+
+[tasks.fmt]
+description = "Format everything: Go (golangci-lint fmt) + JSON/MD/YAML/TOML (oxfmt)"
+run = ["golangci-lint fmt", "oxfmt ."]
+
+[tasks."fmt:check"]
+description = "Check formatting without writing (CI gate)"
+# The pre-commit hook auto-formats staged files, so this should never fire for anyone who ran
+# `mise install`; it is the backstop for commits made without the hooks. `--diff` prints what
+# would change and exits 1 when anything would, so it fails the task on its own.
+run = ["golangci-lint fmt --diff", "oxfmt --check ."]
+
+# ── Lint ──────────────────────────────────────────────────────────────────────────────────────
+
+[tasks."lint:go"]
+description = "golangci-lint with .golangci.yml; any finding fails (CI gate)"
+run = "golangci-lint run ./..."
+
+# ── Checks ────────────────────────────────────────────────────────────────────────────────────
+
+[tasks."check:tidy"]
+description = "Fail if go.mod/go.sum drifted from the imports (CI gate)"
+# `-diff` prints what `go mod tidy` would change and exits non-zero, writing nothing. The release
+# build is the worst place to discover a missing requirement.
+run = "go mod tidy -diff"
+
+[tasks."check:vuln"]
+description = "govulncheck: known vulnerabilities in reachable dependency and stdlib code (CI gate)"
+# Call-graph based: it reports only vulnerable functions the code can actually reach, so a
+# finding is real rather than "some package in go.sum has an advisory". Fetches the Go
+# vulnerability database on every run, so it needs network.
+run = "govulncheck ./..."
+
+# ── Tests ─────────────────────────────────────────────────────────────────────────────────────
+
+[tasks."test:go"]
+description = "Go tests with the race detector, never served from the test cache (CI gate)"
+# -race needs cgo and a C compiler (present on CI runners and dev machines); the shipped binary is
+# still built with CGO_ENABLED=0. -count=1 because a cached PASS proves nothing about today.
+run = "go test -race -count=1 ./..."
+
+# ── Build ─────────────────────────────────────────────────────────────────────────────────────
+
+[tasks.build]
+description = "Build the static doppler binary into dist/ (CI gate)"
+# CGO_ENABLED=0: a static binary that runs on distroless/static and any libc. -trimpath: no
+# builder paths embedded, so builds are reproducible across machines. The version stays "dev";
+# releases stamp it with -ldflags "-X main.version=…".
+run = "CGO_ENABLED=0 go build -trimpath -o dist/doppler ./cmd/doppler"

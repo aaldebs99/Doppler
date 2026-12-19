@@ -1,0 +1,18 @@
+# Read by oxfmt (`mise run fmt`, `mise run fmt:check`, and the pre-commit hook), in addition to
+# .gitignore — so build output need not be repeated here.
+#
+# INVARIANT: the `exclude` list of the oxfmt command in .lefthook.toml MUST mirror this file.
+# Lefthook globs do not read .prettierignore, and handing oxfmt only ignored paths is an error.
+
+# git-cliff prepends to this on every release.
+CHANGELOG.md
+
+# Lockfiles and checksum databases: mise and the go command rewrite these wholesale.
+.mise/mise.lock
+go.sum
+tools/xtask/go.sum
+
+# Build output and local-only working files (also in .gitignore; repeated so
+# `oxfmt --ignore-path .prettierignore` stays safe).
+dist/
+docs/superpowers/
