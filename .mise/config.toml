@@ -83,16 +83,19 @@ run = ["golangci-lint fmt --diff", "oxfmt --check ."]
 # ── Lint ──────────────────────────────────────────────────────────────────────────────────────
 
 [tasks."lint:go"]
-description = "golangci-lint with .golangci.yml; any finding fails (CI gate)"
-run = "golangci-lint run ./..."
+description = "golangci-lint with .golangci.yml over both Go modules; any finding fails (CI gate)"
+# tools/xtask is its own module, so the root `./...` never reaches it and it gets a second run from
+# its own directory. Same rules for both: golangci-lint finds the root .golangci.yml by walking up,
+# and resolves its exclusion paths relative to that file.
+run = ["golangci-lint run ./...", "cd tools/xtask && golangci-lint run ./..."]
 
 # ── Checks ────────────────────────────────────────────────────────────────────────────────────
 
 [tasks."check:tidy"]
-description = "Fail if go.mod/go.sum drifted from the imports (CI gate)"
+description = "Fail if go.mod/go.sum of either Go module drifted from the imports (CI gate)"
 # `-diff` prints what `go mod tidy` would change and exits non-zero, writing nothing. The release
 # build is the worst place to discover a missing requirement.
-run = "go mod tidy -diff"
+run = ["go mod tidy -diff", "go -C tools/xtask mod tidy -diff"]
 
 [tasks."check:vuln"]
 description = "govulncheck: known vulnerabilities in reachable dependency and stdlib code (CI gate)"
@@ -107,7 +110,44 @@ run = "govulncheck ./..."
 description = "Go tests with the race detector, never served from the test cache (CI gate)"
 # -race needs cgo and a C compiler (present on CI runners and dev machines); the shipped binary is
 # still built with CGO_ENABLED=0. -count=1 because a cached PASS proves nothing about today.
+# tools/xtask is its own module, so `./...` stops at it; `ratchet:test` runs its tests.
 run = "go test -race -count=1 ./..."
+
+# ── Ratchets (see docs/ratchets.md) ───────────────────────────────────────────────────────────
+# Each ratchet only tightens: exception lists live in tools/xtask as frozen numbers, and a number
+# that improved without being lowered ("slack") fails just like a regression. Exit codes: 0 pass,
+# 1 violation, 2 could not run (missing file, unparsable config); a 2 is never a pass.
+#
+# tools/xtask is a separate module that never imports Doppler, so the gates build in seconds.
+# They run as `go tool xtask` (its go.mod lists its own main package as a tool), not `go run .`:
+# go run turns every non-zero exit into 1 and appends "exit status N" after the verdict, while
+# go tool passes the 0/1/2 through untouched and caches the built binary.
+
+[tasks."ratchet:lines"]
+description = "Ratchet: no Go file over 1000 lines, no NUL bytes (CI gate)"
+run = "go -C tools/xtask tool xtask ratchet lines"
+
+[tasks."ratchet:complexity"]
+description = "Ratchet: cognitive complexity via gocognit, func <= 25, file SUM <= 200 (CI gate)"
+# Not golangci-lint's gocognit linter (disabled in .golangci.yml): one opinion, with frozen
+# exceptions that may only fall, and a per-file sum the linter has no notion of.
+run = "go -C tools/xtask tool xtask ratchet complexity"
+
+[tasks."ratchet:suppressions"]
+description = "Ratchet: per-file count of nolint/lint:ignore/nosec markers may only fall (CI gate)"
+run = "go -C tools/xtask tool xtask ratchet suppressions"
+
+[tasks."ratchet:pins"]
+description = "Ratchet: one Go version in mise, both go.mod files and the Dockerfile (CI gate)"
+run = "go -C tools/xtask tool xtask ratchet pins"
+
+[tasks."ratchet:test"]
+description = "Unit tests for the ratchets themselves (CI gate)"
+run = "go -C tools/xtask test -race ./..."
+
+[tasks.ratchet]
+description = "Run every ratchet"
+depends = ["ratchet:lines", "ratchet:complexity", "ratchet:suppressions", "ratchet:pins"]
 
 # ── Build ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -117,3 +157,9 @@ description = "Build the static doppler binary into dist/ (CI gate)"
 # builder paths embedded, so builds are reproducible across machines. The version stays "dev";
 # releases stamp it with -ldflags "-X main.version=…".
 run = "CGO_ENABLED=0 go build -trimpath -o dist/doppler ./cmd/doppler"
+
+# ── CI ────────────────────────────────────────────────────────────────────────────────────────
+
+[tasks."ci:parity"]
+description = "Fail if ci.yml's `mise run` steps and [tasks.ci].depends differ (CI gate)"
+run = "go -C tools/xtask tool xtask ci-parity"
