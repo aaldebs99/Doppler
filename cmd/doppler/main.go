@@ -2,37 +2,98 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/aaldebs99/doppler/internal/config"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=…"; local builds say "dev".
 var version = "dev"
 
-const usage = `usage: doppler <command>
+const usage = `usage: doppler [--config PATH] <command>
 
 commands:
   version    print the version and exit
+  validate   check the configuration and print it with secrets redacted
+  run        sync once and exit (1 if the sync failed)
+  serve      sync on a schedule and serve /healthz and /status
+
+flags:
+  --config PATH   configuration file
+
+config: --config, else $DOPPLER_CONFIG, else /etc/doppler/doppler.yaml if present; DOPPLER_* env vars override
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := runContext(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-// run is the testable entry point: it dispatches args to a subcommand and returns the process
-// exit code (0 success, 2 usage error).
+// run is the entry point without a context or environment of its own; see runContext.
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
+	return runContext(context.Background(), args, os.Environ(), stdout, stderr)
+}
+
+// runContext is the testable entry point: it dispatches args to a subcommand and returns the
+// process exit code (0 success, 1 failed sync, 2 usage or configuration error). Cancelling ctx
+// stops serve.
+func runContext(ctx context.Context, args []string, env []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doppler", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { _, _ = io.WriteString(stderr, usage) }
+	configFlag := fs.String("config", "", "configuration file")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	if fs.NArg() == 0 {
 		_, _ = io.WriteString(stderr, usage)
-		return 2
+		return exitUsage
 	}
-	switch args[0] {
-	case "version":
+	cmd := fs.Arg(0)
+	if cmd == "version" {
 		_, _ = fmt.Fprintf(stdout, "doppler %s\n", version)
-		return 0
-	default:
-		_, _ = fmt.Fprintf(stderr, "doppler: unknown command %q\n\n%s", args[0], usage)
-		return 2
+		return exitOK
 	}
+	getenv := func(key string) string { return lookupEnv(env, key) }
+	path := config.ResolvePath(*configFlag, getenv, fileExists)
+	switch cmd {
+	case "validate":
+		return runValidate(path, env, stdout, stderr)
+	case "run":
+		return runOnce(ctx, path, env, stderr)
+	case "serve":
+		return runServe(ctx, path, env, stderr)
+	default:
+		_, _ = fmt.Fprintf(stderr, "doppler: unknown command %q\n\n%s", cmd, usage)
+		return exitUsage
+	}
+}
+
+// lookupEnv returns the last value set for key in env, like os.Getenv over that environment.
+func lookupEnv(env []string, key string) string {
+	val := ""
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			val = v
+		}
+	}
+	return val
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }

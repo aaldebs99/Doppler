@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const secretPassword = "hunter2-secret"
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "doppler.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func pairConfig(primary, replica *fakePihole, extra string) string {
+	return fmt.Sprintf("primary:\n  url: %s\n  password: %s\nreplicas:\n  - url: %s\n%s",
+		primary.URL, secretPassword, replica.URL, extra)
+}
+
+func exec(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := runContext(context.Background(), args, []string{"HOME=/nonexistent"}, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestRun_ValidateRedacts(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, ""))
+
+	code, stdout, stderr := exec(t, "--config", path, "validate")
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "[redacted]") {
+		t.Errorf("stdout lacks [redacted]:\n%s", stdout)
+	}
+	if strings.Contains(stdout+stderr, secretPassword) {
+		t.Errorf("output leaks the password:\n%s%s", stdout, stderr)
+	}
+}
+
+func TestRun_ValidateError(t *testing.T) {
+	path := writeConfig(t, "primary:\n  url: http://x.example\n")
+
+	code, stdout, stderr := exec(t, "--config", path, "validate")
+
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if !strings.Contains(stderr, "replicas") {
+		t.Errorf("stderr = %q, want it to name replicas", stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+}
+
+func TestRun_Help(t *testing.T) {
+	code, _, stderr := exec(t, "--help")
+	if code != 0 || !strings.Contains(stderr, "serve") {
+		t.Errorf("exit = %d, stderr = %q", code, stderr)
+	}
+	if code, _, _ := exec(t, "--bogus", "run"); code != 2 {
+		t.Errorf("unknown flag exit = %d, want 2", code)
+	}
+}
+
+func TestRun_RunOneShotSuccess(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, ""))
+
+	code, _, stderr := exec(t, "--config", path, "run")
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr %q", code, stderr)
+	}
+}
+
+func TestRun_RunFailureExit1(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	b.failing.Store(true)
+	var posts atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+	}))
+	t.Cleanup(hook.Close)
+	extra := "http:\n  retries: 0\nwebhooks:\n  failure: " + hook.URL + "/fail\n"
+	path := writeConfig(t, pairConfig(a, b, extra))
+
+	code, _, stderr := exec(t, "--config", path, "run")
+
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1, stderr %q", code, stderr)
+	}
+	if got := posts.Load(); got != 1 {
+		t.Errorf("failure webhook posts = %d, want 1", got)
+	}
+}
+
+func TestRun_ServeRequiresSchedule(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, ""))
+
+	code, _, stderr := exec(t, "--config", path, "serve")
+
+	if code != 2 || !strings.Contains(stderr, "schedule") {
+		t.Errorf("exit = %d, stderr = %q", code, stderr)
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the serve goroutine to write while the test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func boundAddr(t *testing.T, logs *syncBuffer) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		sc := bufio.NewScanner(strings.NewReader(logs.String()))
+		for sc.Scan() {
+			var line struct {
+				Msg  string `json:"msg"`
+				Addr string `json:"addr"`
+			}
+			if json.Unmarshal(sc.Bytes(), &line) == nil && line.Addr != "" {
+				return line.Addr
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no listening log line in %q", logs.String())
+	return ""
+}
+
+func getStatus(url string) (int, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+func TestRun_ServeHealthAndShutdown(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	extra := "schedule:\n  interval: 1h\nlog:\n  format: json\nhealth:\n  listen: 127.0.0.1:0\n"
+	path := writeConfig(t, pairConfig(a, b, extra))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout bytes.Buffer
+	var logs syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runContext(ctx, []string{"--config", path, "serve"}, nil, &stdout, &logs)
+	}()
+
+	addr := boundAddr(t, &logs)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		code, err := getStatus("http://" + addr + "/healthz")
+		if err == nil && code == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("healthz never 200 (last %d, %v)", code, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit = %d, want 0; logs %s", code, logs.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not stop after cancel")
+	}
+}
+
+func TestRun_JSONLogFormat(t *testing.T) {
+	a, b := newFakePihole(t), newFakePihole(t)
+	path := writeConfig(t, pairConfig(a, b, "log:\n  format: json\n  level: debug\n"))
+
+	code, _, stderr := exec(t, "--config", path, "run")
+
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr %q", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		t.Fatal("no log output")
+	}
+	for _, l := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Errorf("log line is not JSON: %q", l)
+		}
+	}
+}
