@@ -20,7 +20,12 @@ name: Release
 
 on:
   push:
-    tags: ["v*.*.*"]
+    # Exactly vX.Y.Z (GitHub filter syntax: `+` is "one or more", `.` is literal), the same set
+    # cliff.toml's tag_pattern counts as releases. A prerelease (v1.2.0-rc.1) or four-part tag
+    # would otherwise publish a full release, marked Latest, with the previous release's notes, and
+    # a tag that is not semver leaves metadata-action with no image tags, failing the image job
+    # after the GitHub Release is already public.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions: {}
 
@@ -87,11 +92,12 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/aaldebs99/doppler
-          # vX.Y.Z -> X.Y.Z and X.Y. A prerelease tag (v1.2.0-rc.1) gets only its full version.
+          # vX.Y.Z -> X.Y.Z and X.Y.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-          # `latest` is added for a non-prerelease semver tag only.
+          # `latest` is added for a non-prerelease semver tag only, which is every tag the trigger
+          # above admits.
           flavor: latest=auto
       - name: Build and push
         id: build

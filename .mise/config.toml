@@ -120,9 +120,15 @@ description = "Validate .renovaterc.json5 with Renovate's own validator (CI gate
 # The validator comes from Renovate's own container image, pinned by version AND digest: an
 # unpinned image resolves whatever was published a minute ago, which is both a supply-chain hole
 # and a way for CI to go red with no commit. The image is Renovate exactly as it runs (re2
-# included, so regexes are checked the way Renovate evaluates them), and needs no node here. The
-# customManager in .renovaterc.json5 keeps the pin current. The repo is mounted read-only.
-run = 'docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/renovatebot/renovate:45.38.0@sha256:a1ea1f30a26c3d3ae6fdfcaa1698d715a7c6edb11a20da25f72b29ad39475979 renovate-config-validator --strict --no-global .renovaterc.json5'
+# included, so regexes are checked the way Renovate evaluates them), and needs no node here.
+#
+# Pulled from Docker Hub (docker.io/renovate/renovate), not ghcr.io, though both serve the same
+# image under the same digest. Renovate's docker datasource gets a release date only from Docker
+# Hub (`tag_last_pushed`), and the 3-day minimumReleaseAge in .renovaterc.json5 holds back any
+# update without a date for good: a ghcr.io pin would sit "pending" on the Dependency Dashboard
+# and never become a PR. With Docker Hub, the customManager there keeps this pin current, version
+# and digest together. The repo is mounted read-only.
+run = 'docker run --rm -v "$PWD:/repo:ro" -w /repo docker.io/renovate/renovate:45.38.0@sha256:a1ea1f30a26c3d3ae6fdfcaa1698d715a7c6edb11a20da25f72b29ad39475979 renovate-config-validator --strict --no-global .renovaterc.json5'
 
 # ── Checks ────────────────────────────────────────────────────────────────────────────────────
 

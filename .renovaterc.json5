@@ -53,6 +53,12 @@
   // or broken release has time to be yanked first. Top-level, so it covers every manager — Go
   // modules, mise tools, CI actions, the mise version CI installs and the validator image, all of
   // which run code on every machine.
+  //
+  // An update without a release date is never proposed at all (the default
+  // minimumReleaseAgeBehaviour, "timestamp-required"): it waits as "pending" on the dashboard
+  // forever. The docker datasource dates releases only on Docker Hub, so pin container images
+  // from docker.io (the validator image, the e2e harness images), not ghcr.io or another
+  // registry, or Renovate will never move them.
   minimumReleaseAge: "3 days",
 
   // Refresh .mise/mise.lock once a month. (The gomod manager has no lock file maintenance: go.sum
@@ -225,14 +231,15 @@
     },
     {
       // The validator image in the `lint:renovate` task, pinned by version and digest
-      // (`ghcr.io/renovatebot/renovate:<version>@sha256:<digest>`); both move together.
+      // (`docker.io/renovate/renovate:<version>@sha256:<digest>`); both move together. Docker
+      // Hub, not ghcr.io: only Docker Hub gives the release date the soak above requires.
       customType: "regex",
       description: "Renovate validator image in .mise/config.toml",
       managerFilePatterns: ["/^\\.mise/config\\.toml$/"],
       matchStrings: [
-        "ghcr\\.io/renovatebot/renovate:(?<currentValue>[0-9][^@\\s\"']*)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "docker\\.io/renovate/renovate:(?<currentValue>[0-9][^@\\s\"']*)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
-      depNameTemplate: "ghcr.io/renovatebot/renovate",
+      depNameTemplate: "docker.io/renovate/renovate",
       datasourceTemplate: "docker",
     },
   ],
