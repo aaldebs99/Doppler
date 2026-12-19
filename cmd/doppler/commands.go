@@ -82,8 +82,14 @@ func runOnce(ctx context.Context, path string, env []string, stderr io.Writer) i
 		return exitUsage
 	}
 	log := newLogger(stderr, cfg.Log)
-	report := newSyncer(cfg, log).Run(ctx)
-	newNotifier(cfg, log).Send(ctx, report)
+	// A signal never cuts the sync short, as in serve: a half-synced replica is worse than a slow
+	// shutdown, a restartdns fallback must not run on a dead context, and the orchestrator's grace
+	// period bounds the wait.
+	stop := context.AfterFunc(ctx, func() { log.Info("shutdown requested; finishing current sync") })
+	defer stop()
+	runCtx := context.WithoutCancel(ctx)
+	report := newSyncer(cfg, log).Run(runCtx)
+	newNotifier(cfg, log).Send(runCtx, report)
 	if report.Failed {
 		return exitFailed
 	}

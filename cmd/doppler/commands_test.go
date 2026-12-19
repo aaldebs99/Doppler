@@ -344,3 +344,73 @@ func TestRun_ServeFinishesInFlightRunOnShutdown(t *testing.T) {
 		t.Errorf("success webhook posts = %d, want 1; logs %s", got, logs.String())
 	}
 }
+
+// A signal during `doppler run` lets the current sync finish, like serve: cancelling it mid-way
+// would leave a replica half-synced, and a restartdns fallback would run on a dead context.
+func TestRun_RunFinishesCurrentSyncOnShutdown(t *testing.T) {
+	primary, replica := newFakePihole(t), newFakePihole(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	// Runs before the fake's own Close (cleanups are LIFO), so a failing test never leaves a
+	// handler blocked for Close to wait on.
+	t.Cleanup(releaseRun)
+	replica.onDomains = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	var posts atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+	}))
+	t.Cleanup(hook.Close)
+	body := fmt.Sprintf("primary:\n  url: %s\nreplicas:\n  - url: %s\n    password: %s\nlog:\n  format: json\n"+
+		"webhooks:\n  success: %s/ok\n", primary.URL, replica.URL, secretPassword, hook.URL)
+	path := writeConfig(t, body)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout bytes.Buffer
+	var logs syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runContext(ctx, []string{"--config", path, "run"}, nil, &stdout, &logs)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replica never read domains")
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "finishing current sync") && time.Now().Before(deadline) {
+		select {
+		case code := <-done:
+			t.Fatalf("run returned %d before the in-flight sync finished; logs %s", code, logs.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("run returned %d before the in-flight sync finished", code)
+	default:
+	}
+	releaseRun()
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit = %d, want 0; logs %s", code, logs.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after the sync finished")
+	}
+	if got := replica.logouts.Load(); got != 1 {
+		t.Errorf("replica logouts = %d, want 1", got)
+	}
+	if got := posts.Load(); got != 1 {
+		t.Errorf("success webhook posts = %d, want 1; logs %s", got, logs.String())
+	}
+}

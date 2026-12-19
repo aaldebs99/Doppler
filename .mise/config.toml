@@ -207,8 +207,9 @@ depends = ["ratchet:lines", "ratchet:complexity", "ratchet:suppressions", "ratch
 [tasks.build]
 description = "Build the static doppler binary into dist/ (CI gate)"
 # CGO_ENABLED=0: a static binary that runs on distroless/static and any libc. -trimpath: no
-# builder paths embedded, so builds are reproducible across machines. The version stays "dev";
-# releases stamp it with -ldflags "-X main.version=…".
+# builder paths embedded, so builds are reproducible across machines. The version is not stamped,
+# so `doppler version` reports the module version Go records from the git checkout (a
+# pseudo-version); releases stamp it with -ldflags "-X main.version=…".
 run = "CGO_ENABLED=0 go build -trimpath -o dist/doppler ./cmd/doppler"
 
 [tasks."build:image"]

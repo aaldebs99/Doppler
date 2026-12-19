@@ -9,14 +9,29 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
 	"github.com/aaldebs99/doppler/internal/config"
 )
 
-// version is stamped at build time with -ldflags "-X main.version=…"; local builds say "dev".
+// version is stamped at build time with -ldflags "-X main.version=…". An unstamped build says
+// "dev", unless Go recorded a module version for it (see resolveVersion).
 var version = "dev"
+
+// resolveVersion is the version `doppler version` prints: the stamp, or for an unstamped build
+// (go install, a plain go build in a git checkout) the module version Go recorded in the binary,
+// when it recorded a real one rather than "(devel)".
+func resolveVersion(stamped string, read func() (*debug.BuildInfo, bool)) string {
+	if stamped != "dev" {
+		return stamped
+	}
+	if info, ok := read(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return stamped
+}
 
 const usage = `usage: doppler [--config PATH] <command>
 
@@ -70,7 +85,7 @@ func runContext(ctx context.Context, args []string, env []string, stdout, stderr
 		return exitUsage
 	}
 	if cmd == "version" {
-		_, _ = fmt.Fprintf(stdout, "doppler %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "doppler %s\n", resolveVersion(version, debug.ReadBuildInfo))
 		return exitOK
 	}
 	getenv := func(key string) string { return lookupEnv(env, key) }
