@@ -43,7 +43,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		if attempt > 0 && succeededEarlier(last, retryOK) {
 			return nil
 		}
-		if last == nil || attempt >= c.retries || !transient(last) {
+		if last == nil || attempt >= c.retries || !transient(last) || retryOK == retryNever {
 			return last
 		}
 		if ctx.Err() != nil {
@@ -103,6 +103,9 @@ func (c *Client) attempt(ctx context.Context, method string, target *url.URL, pa
 		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
 	}
 	c.log.Debug("pihole response", "method", method, "path", target.EscapedPath(), "status", resp.StatusCode)
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return redirectError(method, target.EscapedPath(), resp)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return decodeAPIError(method, target.EscapedPath(), resp.StatusCode, data)
 	}
@@ -135,6 +138,19 @@ func decodeAPIError(method, path string, status int, data []byte) *APIError {
 	}
 }
 
+// redirectError turns a 3xx answer, which the default client never follows, into an APIError that
+// names where Pi-hole pointed: scheme, host and path only, as a query string may carry a token.
+func redirectError(method, path string, resp *http.Response) *APIError {
+	where := "redirected without a Location header"
+	if loc, err := resp.Location(); err == nil {
+		where = "redirected to " + loc.Scheme + "://" + loc.Host + loc.Path
+	}
+	return &APIError{
+		Method: method, Path: path, Status: resp.StatusCode,
+		Message: where, Hint: "set the instance URL to the final location",
+	}
+}
+
 // succeededEarlier maps the answer to a retried request onto success when it proves the earlier
 // attempt was applied.
 func succeededEarlier(err error, policy retryPolicy) bool {
@@ -143,7 +159,7 @@ func succeededEarlier(err error, policy retryPolicy) bool {
 		return IsAlreadyPresent(err)
 	case retryDelete:
 		return IsNotFound(err)
-	case retryNone:
+	case retryNone, retryNever:
 		return false
 	}
 	return false

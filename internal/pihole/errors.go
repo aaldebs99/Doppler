@@ -75,3 +75,11 @@ func IsEnvPinned(err error) bool {
 	return ae != nil && ae.Status == http.StatusBadRequest &&
 		strings.Contains(ae.Message, "set via environment variables")
 }
+
+// IsDefinitive reports a refusal: a 4xx answer, which proves the server did not apply the
+// request. Any other failure (a network error, a timeout, a 5xx once the retries ran out) leaves
+// the outcome unknown, because the server may have applied the request before the answer was lost.
+func IsDefinitive(err error) bool {
+	ae := asAPIError(err)
+	return ae != nil && ae.Status >= 400 && ae.Status < 500
+}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -312,5 +313,28 @@ func TestNullCommentDecodesEmpty(t *testing.T) {
 	gs, err := c.Groups(context.Background())
 	if err != nil || gs[0].Comment != "" {
 		t.Fatalf("gs = %+v err = %v", gs, err)
+	}
+}
+
+// restartdns is never retried: when the answer is lost the restart may already be under way, and a
+// second request would restart FTL a second time.
+func TestRestartDNS_NeverRetried(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	c := newTestClient(t, Options{BaseURL: srv.URL, Retries: 3})
+	if err := c.RestartDNS(context.Background()); err == nil {
+		t.Fatal("want an error for a reset connection")
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("restartdns requests = %d, want exactly 1", n)
 	}
 }

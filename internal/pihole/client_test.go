@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -548,5 +549,27 @@ func TestDo_RetriesBodyConnectionReset(t *testing.T) {
 	}
 	if calls.Load() != 2 || out["a"] != 1 {
 		t.Errorf("calls = %d, out = %v", calls.Load(), out)
+	}
+}
+
+func TestIsDefinitive(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"400", &APIError{Status: 400}, true},
+		{"403", &APIError{Status: 403}, true},
+		{"404 wrapped", fmt.Errorf("x: %w", &APIError{Status: 404}), true},
+		{"500", &APIError{Status: 500}, false},
+		{"503", &APIError{Status: 503}, false},
+		{"307", &APIError{Status: 307}, false},
+		{"network", errors.New("connection reset by peer"), false},
+		{"timeout", context.DeadlineExceeded, false},
+		{"nil", nil, false},
+	} {
+		if got := IsDefinitive(tt.err); got != tt.want {
+			t.Errorf("%s: IsDefinitive = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

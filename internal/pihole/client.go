@@ -2,7 +2,6 @@ package pihole
 
 import (
 	"crypto/rand"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,7 +20,7 @@ type Options struct {
 	Retries       int           // extra attempts after the first for transient failures
 	TLSSkipVerify bool
 	Logger        *slog.Logger
-	HTTPClient    *http.Client                    // optional, tests
+	HTTPClient    *http.Client                    // optional, tests; nil means newHTTPClient
 	Backoff       func(attempt int) time.Duration // optional, tests pass zero
 }
 
@@ -36,6 +35,10 @@ const (
 	retryAdd retryPolicy = "add"
 	// retryDelete: 404 on a retry means the first attempt landed.
 	retryDelete retryPolicy = "delete"
+	// retryNever: the request is sent once and never retried, because sending it again would
+	// repeat its effect even when the first attempt only lost its answer (restartdns restarting
+	// FTL a second time).
+	retryNever retryPolicy = "never"
 )
 
 // Client talks to one Pi-hole. It is safe for concurrent use.
@@ -86,15 +89,6 @@ func New(opts Options) (*Client, error) {
 		c.backoff = defaultBackoff
 	}
 	return c, nil
-}
-
-func newHTTPClient(skipVerify bool) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	// User opt-in (tls_skip_verify) for self-signed Pi-holes; off by default.
-	cfg.InsecureSkipVerify = skipVerify
-	tr.TLSClientConfig = cfg
-	return &http.Client{Transport: tr}
 }
 
 // defaultBackoff is 250ms * 2^attempt capped at 5s, with +-20% jitter.

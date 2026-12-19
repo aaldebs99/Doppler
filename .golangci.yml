@@ -69,8 +69,9 @@ linters:
         linters:
           - forbidigo
       # tls_skip_verify is an explicit user opt-in for self-signed Pi-holes (default off). gosec
-      # flags any non-constant InsecureSkipVerify, so G402 is waived for this one line's file only.
-      - path: ^internal/pihole/client\.go$
+      # flags any non-constant InsecureSkipVerify, so G402 is waived for the one small file that
+      # builds the transport (newHTTPClient) and nothing else.
+      - path: ^internal/pihole/transport\.go$
         linters:
           - gosec
         text: "G402"
