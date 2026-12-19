@@ -39,9 +39,11 @@ func Load(path string, environ []string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if err := applyEnv(&cfg, environ); err != nil {
+	fromEnv, err := applyEnv(&cfg, environ)
+	if err != nil {
 		return Config{}, err
 	}
+	preferEnv(&cfg, fromEnv)
 	if err := resolveFiles(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -88,7 +90,25 @@ func secretRefs(cfg *Config) []secretRef {
 	return refs
 }
 
-// resolveFiles reads every set *File into its inline secret, trimming trailing CR/LF.
+// preferEnv makes the environment override the file for a secret and its *File twin as a pair:
+// when the environment sets one of the two, the file's value for the other is dropped, so that
+// DOPPLER_PRIMARY_PASSWORD_FILE replaces a password written in the file instead of clashing with
+// it. Both set by the environment, or both by the file, stay a conflict for resolveFiles.
+func preferEnv(cfg *Config, fromEnv map[string]bool) {
+	for _, ref := range secretRefs(cfg) {
+		inline, file := fromEnv[ref.path], fromEnv[ref.filePath]
+		switch {
+		case inline && !file:
+			*ref.file = ""
+		case file && !inline:
+			*ref.inline = ""
+		}
+	}
+}
+
+// resolveFiles reads every set *File into its inline secret, trimming trailing CR/LF. A file with
+// nothing but whitespace in it is an error, not an empty secret: an empty password would mean no
+// authentication, and an empty webhook URL would silently turn its alerts off.
 func resolveFiles(cfg *Config) error {
 	var errs []error
 	for _, ref := range secretRefs(cfg) {
@@ -102,6 +122,10 @@ func resolveFiles(cfg *Config) error {
 		data, err := os.ReadFile(filepath.Clean(*ref.file))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: read secret file: %w", ref.filePath, err))
+			continue
+		}
+		if strings.TrimSpace(string(data)) == "" {
+			errs = append(errs, fmt.Errorf("%s: file is empty", ref.filePath))
 			continue
 		}
 		*ref.inline = Secret(strings.TrimRight(string(data), "\r\n"))

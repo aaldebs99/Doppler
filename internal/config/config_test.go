@@ -200,12 +200,91 @@ func TestLoad_IgnoresServiceLinkEnv(t *testing.T) {
 	env := append(envOnly(),
 		"DOPPLER_CONFIG=/etc/doppler/doppler.yaml",
 		"DOPPLER_PORT=tcp://10.0.0.1:8080",
+		"DOPPLER_PORT_8080_TCP=tcp://10.0.0.1:8080",
 		"DOPPLER_PORT_8080_TCP_ADDR=10.0.0.1",
+		"DOPPLER_PORT_8080_TCP_PORT=8080",
+		"DOPPLER_PORT_8080_TCP_PROTO=tcp",
 		"DOPPLER_SERVICE_HOST=10.0.0.1",
+		"DOPPLER_SERVICE_PORT=8080",
 		"DOPPLER_SERVICE_PORT_HTTP=8080",
+		// Another Service whose name starts with doppler-: doppler-health.
+		"DOPPLER_HEALTH_SERVICE_HOST=10.0.0.2",
+		"DOPPLER_HEALTH_SERVICE_PORT=8080",
+		"DOPPLER_HEALTH_PORT=tcp://10.0.0.2:8080",
+		"DOPPLER_HEALTH_PORT_8080_TCP_ADDR=10.0.0.2",
+		"DOPPLER_HEALTH_PORT_53_UDP_PROTO=udp",
+		// doppler-replicas-0 must not add a replica.
+		"DOPPLER_REPLICAS_0_SERVICE_HOST=10.0.0.3",
+		"DOPPLER_REPLICAS_1_PORT=tcp://10.0.0.3:80",
+		// A real key still applies next to the service links.
+		"DOPPLER_HEALTH_LISTEN=:9090",
 	)
-	if _, err := Load("", env); err != nil {
+	cfg, err := Load("", env)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Health.Listen != ":9090" || len(cfg.Replicas) != 1 {
+		t.Errorf("health.listen = %q, replicas = %d; want :9090, 1", cfg.Health.Listen, len(cfg.Replicas))
+	}
+	// A typo is not a service link.
+	for _, typo := range []string{"DOPPLER_HEALTH_LISTN=:9090", "DOPPLER_SERVICE_HOSTS=x", "DOPPLER_PORT_HTTP_TCP=x"} {
+		if _, err := Load("", append(envOnly(), typo)); err == nil || !strings.Contains(err.Error(), "unknown environment variable") {
+			t.Errorf("%s: got %v, want an unknown variable error", typo, err)
+		}
+	}
+}
+
+// The environment overrides the file for a secret and its *File twin as a pair: setting one of
+// them in the environment drops the file's value for the other.
+func TestLoad_EnvWinsForSecretPairs(t *testing.T) {
+	envPW := writeFile(t, "env-pw", "from-env-file\n")
+	yamlPW := writeFile(t, "yaml-pw", "from-yaml-file\n")
+	envHook := writeFile(t, "env-hook", "https://hc.example/env-file\n")
+	yamlHook := writeFile(t, "yaml-hook", "https://hc.example/yaml-file\n")
+	for _, tt := range []struct {
+		name, yaml string
+		env        []string
+		check      func(Config) bool
+	}{
+		{
+			name: "env file over yaml inline",
+			yaml: "primary: { url: http://a.lan, password: from-yaml }\nreplicas: [ { url: http://b.lan, password: from-yaml } ]\nwebhooks: { failure: https://hc.example/yaml }\n",
+			env:  []string{"DOPPLER_PRIMARY_PASSWORD_FILE=" + envPW, "DOPPLER_REPLICAS_0_PASSWORD_FILE=" + envPW, "DOPPLER_WEBHOOKS_FAILURE_FILE=" + envHook},
+			check: func(c Config) bool {
+				return c.Primary.Password == "from-env-file" && c.Replicas[0].Password == "from-env-file" &&
+					c.Webhooks.Failure == "https://hc.example/env-file"
+			},
+		},
+		{
+			name: "env inline over yaml file",
+			yaml: fmt.Sprintf("primary: { url: http://a.lan, passwordFile: %q }\nreplicas: [ { url: http://b.lan, passwordFile: %q } ]\nwebhooks: { successFile: %q }\n", yamlPW, yamlPW, yamlHook),
+			env:  []string{"DOPPLER_PRIMARY_PASSWORD=from-env", "DOPPLER_REPLICAS_0_PASSWORD=from-env", "DOPPLER_WEBHOOKS_SUCCESS=https://hc.example/env"},
+			check: func(c Config) bool {
+				return c.Primary.Password == "from-env" && c.Replicas[0].Password == "from-env" &&
+					c.Webhooks.Success == "https://hc.example/env"
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(writeFile(t, "c.yaml", tt.yaml), tt.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tt.check(cfg) {
+				t.Errorf("env did not win: primary %q, replica %q, webhooks %q %q", cfg.Primary.Password.Reveal(),
+					cfg.Replicas[0].Password.Reveal(), cfg.Webhooks.Success.Reveal(), cfg.Webhooks.Failure.Reveal())
+			}
+		})
+	}
+	// Both halves of a pair from the same source are still a conflict.
+	both := fmt.Sprintf("primary: { url: http://a.lan, password: x, passwordFile: %q }\nreplicas: [ { url: http://b.lan } ]\n", yamlPW)
+	if _, err := Load(writeFile(t, "c.yaml", both), nil); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("both in YAML: got %v, want mutually exclusive", err)
+	}
+	_, err := Load(writeFile(t, "c.yaml", "primary: { url: http://a.lan }\nreplicas: [ { url: http://b.lan } ]\n"),
+		[]string{"DOPPLER_WEBHOOKS_FAILURE=https://hc.example/x", "DOPPLER_WEBHOOKS_FAILURE_FILE=" + envHook})
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("both in env: got %v, want mutually exclusive", err)
 	}
 }
 
@@ -235,6 +314,25 @@ func TestLoad_FileAndInlineConflict(t *testing.T) {
 	_, err := Load("", append(envOnly(), "DOPPLER_PRIMARY_PASSWORD=a", "DOPPLER_PRIMARY_PASSWORD_FILE="+pw))
 	if err == nil || !strings.Contains(err.Error(), "primary.passwordFile") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// An explicitly set *File that holds nothing is a mistake (a missing secret key, an unfilled
+// template), never an empty secret: an empty password means no authentication, and an empty
+// failure URL turns failure alerts off.
+func TestLoad_EmptySecretFile(t *testing.T) {
+	for _, tt := range []struct{ env, want string }{
+		{"DOPPLER_PRIMARY_PASSWORD_FILE", "primary.passwordFile: file is empty"},
+		{"DOPPLER_REPLICAS_0_PASSWORD_FILE", "replicas[0].passwordFile: file is empty"},
+		{"DOPPLER_WEBHOOKS_FAILURE_FILE", "webhooks.failureFile: file is empty"},
+	} {
+		for _, content := range []string{"", "\n", " \r\n\t\n"} {
+			path := writeFile(t, "secret", content)
+			_, err := Load("", append(envOnly(), tt.env+"="+path))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%s with %q: got %v, want %q", tt.env, content, err, tt.want)
+			}
+		}
 	}
 }
 

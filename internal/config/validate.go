@@ -62,7 +62,7 @@ func validateInstance(path string, in Instance) []error {
 	var errs []error
 	if in.URL == "" {
 		errs = append(errs, fmt.Errorf("%s.url: required", path))
-	} else if err := checkHTTPURL(in.URL); err != nil {
+	} else if err := checkInstanceURL(in.URL); err != nil {
 		errs = append(errs, fmt.Errorf("%s.url: %w", path, err))
 	}
 	if in.Password != "" && in.PasswordFile != "" {
@@ -140,14 +140,28 @@ func (c Config) validateSchedule() []error {
 	return errs
 }
 
+// checkHTTPURL accepts an absolute http(s) URL with a host name. Its errors never repeat the URL,
+// which may hold a token or a password.
 func checkHTTPURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return errors.New("not a valid URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if (scheme != "http" && scheme != "https") || u.Host == "" {
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
 		return errors.New("must be an absolute http or https URL with a host")
+	}
+	return nil
+}
+
+// checkInstanceURL is checkHTTPURL without credentials: the Pi-hole client never sends a URL's
+// username or password, so they would only leak into errors, the run report and validate's output.
+func checkInstanceURL(raw string) error {
+	if err := checkHTTPURL(raw); err != nil {
+		return err
+	}
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		return errors.New("must not contain a username or password (use password/passwordFile)")
 	}
 	return nil
 }

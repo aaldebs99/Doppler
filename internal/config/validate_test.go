@@ -26,6 +26,10 @@ func TestValidate(t *testing.T) {
 		{"relative url", func(c *Config) { c.Primary.URL = "pi0.lan" }, "primary.url"},
 		{"bad scheme", func(c *Config) { c.Replicas[0].URL = "ftp://pi1.lan" }, "replicas[0].url"},
 		{"no host", func(c *Config) { c.Replicas[1].URL = "http://" }, "replicas[1].url"},
+		{"port without hostname", func(c *Config) { c.Replicas[1].URL = "http://:8080" }, "replicas[1].url: must be an absolute http or https URL with a host"},
+		{"primary credentials", func(c *Config) { c.Primary.URL = "http://admin:pw@pi0.lan" }, "primary.url: must not contain a username or password (use password/passwordFile)"},
+		{"replica username", func(c *Config) { c.Replicas[0].URL = "http://admin@pi1.lan" }, "replicas[0].url: must not contain a username or password (use password/passwordFile)"},
+		{"webhook without hostname", func(c *Config) { c.Webhooks.Success = "https://:443/ping" }, "webhooks.success: not a valid http(s) URL"},
 		{"replica equals primary", func(c *Config) { c.Primary.URL = "http://Pi.lan/"; c.Replicas[0].URL = "http://pi.lan" }, "replica equals primary"},
 		{"different port is different", func(c *Config) { c.Replicas[0].URL = "http://pi0.lan:8080" }, ""},
 		{"duplicate replicas", func(c *Config) { c.Replicas[1].URL = "HTTP://PI1.lan/" }, "duplicate"},
@@ -94,5 +98,27 @@ func TestValidateServe(t *testing.T) {
 	c.Schedule.Interval = Duration(time.Minute)
 	if err := c.ValidateServe(); err == nil {
 		t.Fatal("both set must fail")
+	}
+}
+
+// A password in an instance URL is never used for authentication, so it is rejected, and the
+// error must not repeat it.
+func TestValidate_URLCredentialsNotEchoed(t *testing.T) {
+	c := valid()
+	c.Primary.URL = "http://admin:url-secret-pw@pi0.lan"
+	c.Replicas[1].URL = "https://admin:url-secret-pw@pi2.lan:8443/pihole"
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("want an error for credentials in the URLs")
+	}
+	for _, want := range []string{"primary.url: must not", "replicas[1].url: must not"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	for _, leak := range []string{"url-secret-pw", "admin", "pi0.lan", "pi2.lan"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q echoes %q", err, leak)
+		}
 	}
 }

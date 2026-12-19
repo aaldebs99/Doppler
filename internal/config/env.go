@@ -127,11 +127,57 @@ func setInt(v reflect.Value, raw string) error {
 	return nil
 }
 
+// serviceLinkEnv are the shapes of the variables Kubernetes service links create for a Service
+// whose name starts with "doppler" ("doppler", "doppler-health", ...): <NAME>_SERVICE_HOST,
+// <NAME>_SERVICE_PORT[_<PORTNAME>], <NAME>_PORT and <NAME>_PORT_<N>_<PROTO>[_PROTO|_PORT|_ADDR].
+var serviceLinkEnv = []*regexp.Regexp{
+	regexp.MustCompile(`^DOPPLER_([A-Z0-9_]+_)?SERVICE_(HOST|PORT(_[A-Z0-9_]+)?)$`),
+	regexp.MustCompile(`^DOPPLER_([A-Z0-9_]+_)?PORT$`),
+	regexp.MustCompile(`^DOPPLER_([A-Z0-9_]+_)?PORT_[0-9]+_(TCP|UDP|SCTP)(_(PROTO|PORT|ADDR))?$`),
+}
+
+// envTables maps env names to the fields they set: scalars for the top level, instance for the
+// suffix of a DOPPLER_REPLICAS_<n>_ variable.
+type envTables struct {
+	scalars, instance map[string]leaf
+}
+
+func newEnvTables() envTables {
+	t := envTables{scalars: map[string]leaf{}, instance: map[string]leaf{}}
+	leaves(reflect.TypeFor[Config](), nil, nil, t.scalars)
+	leaves(reflect.TypeFor[Instance](), nil, nil, t.instance)
+	return t
+}
+
+// known reports whether name sets a configuration key.
+func (t envTables) known(name string) bool {
+	if _, ok := t.scalars[name]; ok {
+		return true
+	}
+	m := replicaEnv.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+	_, ok := t.instance[envPrefix+m[2]]
+	return ok
+}
+
 // ignoredEnv reports whether a DOPPLER_* variable is known to be unrelated to configuration:
-// DOPPLER_CONFIG and the Kubernetes service links of a Service named "doppler".
-func ignoredEnv(name string) bool {
-	return name == "DOPPLER_CONFIG" || name == "DOPPLER_PORT" ||
-		strings.HasPrefix(name, "DOPPLER_PORT_") || strings.HasPrefix(name, "DOPPLER_SERVICE_")
+// DOPPLER_CONFIG, and a Kubernetes service link that is not also the name of a real key (a real
+// key always wins).
+func (t envTables) ignoredEnv(name string) bool {
+	if name == "DOPPLER_CONFIG" {
+		return true
+	}
+	if t.known(name) {
+		return false
+	}
+	for _, re := range serviceLinkEnv {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
 
 type envVar struct {
@@ -144,18 +190,16 @@ type replicaVar struct {
 	suffix string
 }
 
-// applyEnv applies every DOPPLER_* variable in environ to cfg.
-func applyEnv(cfg *Config, environ []string) error {
-	scalars := map[string]leaf{}
-	leaves(reflect.TypeFor[Config](), nil, nil, scalars)
-	instance := map[string]leaf{}
-	leaves(reflect.TypeFor[Instance](), nil, nil, instance)
-
+// applyEnv applies every DOPPLER_* variable in environ to cfg. It returns the YAML paths it set,
+// in the form secretRefs uses ("primary.password", "replicas[0].passwordFile").
+func applyEnv(cfg *Config, environ []string) (map[string]bool, error) {
+	tables := newEnvTables()
+	set := map[string]bool{}
 	var errs []error
 	var replicas []replicaVar
 	for _, kv := range environ {
 		name, value, _ := strings.Cut(kv, "=")
-		if !strings.HasPrefix(name, envPrefix) || ignoredEnv(name) {
+		if !strings.HasPrefix(name, envPrefix) || tables.ignoredEnv(name) {
 			continue
 		}
 		ev := envVar{name, value}
@@ -168,13 +212,13 @@ func applyEnv(cfg *Config, environ []string) error {
 			replicas = append(replicas, replicaVar{ev, n, m[2]})
 			continue
 		}
-		errs = append(errs, setLeaf(reflect.ValueOf(cfg).Elem(), scalars, ev))
+		errs = append(errs, setLeaf(reflect.ValueOf(cfg).Elem(), tables.scalars, ev, set))
 	}
-	errs = append(errs, applyReplicaEnv(cfg, instance, replicas)...)
-	return errors.Join(errs...)
+	errs = append(errs, applyReplicaEnv(cfg, tables.instance, replicas, set)...)
+	return set, errors.Join(errs...)
 }
 
-func setLeaf(root reflect.Value, table map[string]leaf, ev envVar) error {
+func setLeaf(root reflect.Value, table map[string]leaf, ev envVar, set map[string]bool) error {
 	l, ok := table[ev.name]
 	if !ok {
 		return fmt.Errorf("%s: unknown environment variable", ev.name)
@@ -182,10 +226,11 @@ func setLeaf(root reflect.Value, table map[string]leaf, ev envVar) error {
 	if err := setScalar(root.FieldByIndex(l.index), ev.value); err != nil {
 		return fmt.Errorf("%s (%s): %w", ev.name, l.yamlPath, err)
 	}
+	set[l.yamlPath] = true
 	return nil
 }
 
-func applyReplicaEnv(cfg *Config, table map[string]leaf, vars []replicaVar) []error {
+func applyReplicaEnv(cfg *Config, table map[string]leaf, vars []replicaVar, set map[string]bool) []error {
 	sort.SliceStable(vars, func(i, j int) bool { return vars[i].index < vars[j].index })
 	var errs []error
 	for _, rv := range vars {
@@ -202,10 +247,13 @@ func applyReplicaEnv(cfg *Config, table map[string]leaf, vars []replicaVar) []er
 			errs = append(errs, fmt.Errorf("%s: unknown environment variable", rv.name))
 			continue
 		}
+		path := fmt.Sprintf("replicas[%d].%s", rv.index, l.yamlPath)
 		field := reflect.ValueOf(&cfg.Replicas[rv.index]).Elem()
 		if err := setScalar(field.FieldByIndex(l.index), rv.value); err != nil {
-			errs = append(errs, fmt.Errorf("%s (replicas[%d].%s): %w", rv.name, rv.index, l.yamlPath, err))
+			errs = append(errs, fmt.Errorf("%s (%s): %w", rv.name, path, err))
+			continue
 		}
+		set[path] = true
 	}
 	return errs
 }
