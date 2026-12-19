@@ -13,6 +13,9 @@ import (
 type fakePihole struct {
 	*httptest.Server
 	failing atomic.Bool
+	logouts atomic.Int32
+	// onDomains, when set before the first request, runs before GET /api/domains answers.
+	onDomains func()
 }
 
 func newFakePihole(t *testing.T) *fakePihole {
@@ -28,6 +31,7 @@ func (f *fakePihole) serve(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api")
 	if path == "/auth" {
 		if r.Method == http.MethodDelete {
+			f.logouts.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -48,6 +52,9 @@ func (f *fakePihole) serve(w http.ResponseWriter, r *http.Request) {
 		"/config/misc/readOnly":    `{"config":{"misc":{"readOnly":false}}}`,
 		"/lists":                   `{"lists":[]}`,
 		"/clients":                 `{"clients":[]}`,
+	}
+	if path == "/domains" && f.onDomains != nil {
+		f.onDomains()
 	}
 	body, ok := bodies[path]
 	if !ok {

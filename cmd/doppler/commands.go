@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -119,11 +120,23 @@ func runServe(ctx context.Context, path string, env []string, stderr io.Writer) 
 	log.Info("serving health", "addr", ln.Addr().String())
 
 	sy, notifier := newSyncer(cfg, log), newNotifier(cfg, log)
-	runOne := func(ctx context.Context) {
+	// A signal stops the loop between runs, never inside one: a half-synced replica is worse
+	// than a slow shutdown, and the orchestrator's grace period bounds the wait.
+	var running atomic.Bool
+	go func() {
+		<-ctx.Done()
+		if running.Load() {
+			log.Info("shutdown requested; finishing current sync")
+		}
+	}()
+	runOne := func(loopCtx context.Context) {
+		runCtx := context.WithoutCancel(loopCtx)
+		running.Store(true)
+		defer running.Store(false)
 		start := time.Now()
-		report := sy.Run(ctx)
+		report := sy.Run(runCtx)
 		state.SetReport(report)
-		notifier.Send(ctx, report)
+		notifier.Send(runCtx, report)
 		if next, err := trigger.Next(time.Now()); err == nil {
 			state.Tick(start, next.Sub(start))
 		}

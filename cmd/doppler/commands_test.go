@@ -236,3 +236,65 @@ func TestRun_JSONLogFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestRun_ServeFinishesInFlightRunOnShutdown(t *testing.T) {
+	primary, replica := newFakePihole(t), newFakePihole(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	replica.onDomains = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	var posts atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+	}))
+	t.Cleanup(hook.Close)
+	extra := "schedule:\n  interval: 1h\nlog:\n  format: json\nhealth:\n  listen: 127.0.0.1:0\n" +
+		"webhooks:\n  success: " + hook.URL + "/ok\n"
+	body := fmt.Sprintf("primary:\n  url: %s\nreplicas:\n  - url: %s\n    password: %s\n%s",
+		primary.URL, replica.URL, secretPassword, extra)
+	path := writeConfig(t, body)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout bytes.Buffer
+	var logs syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runContext(ctx, []string{"--config", path, "serve"}, nil, &stdout, &logs)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replica never read domains")
+	}
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "finishing current sync") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("serve returned %d before the in-flight run finished", code)
+	default:
+	}
+	close(release)
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit = %d, want 0; logs %s", code, logs.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not stop after the run finished")
+	}
+	if got := replica.logouts.Load(); got != 1 {
+		t.Errorf("replica logouts = %d, want 1", got)
+	}
+	if got := posts.Load(); got != 1 {
+		t.Errorf("success webhook posts = %d, want 1; logs %s", got, logs.String())
+	}
+}
