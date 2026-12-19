@@ -142,7 +142,8 @@ func TestRun_CNAMELastWriteFailsFallsBackToRestartDNS(t *testing.T) {
 }
 
 const pendingError = "CNAME changes saved but FTL not restarted on " + replicaURL +
-	"; run 'pihole restartdns' there (or enable webserver.api.allow_destructive)"
+	"; restart FTL there (e.g. 'pihole restartdns') or enable webserver.api.allow_destructive" +
+	" — Doppler notices the restart on its next run"
 
 func TestRun_CNAMERestartFailureMarksPendingAndRetriesNextRun(t *testing.T) {
 	_, r, fl := pair(cnamePair())
@@ -161,7 +162,8 @@ func TestRun_CNAMERestartFailureMarksPendingAndRetriesNextRun(t *testing.T) {
 	r.reset()
 	second := s.Run(t.Context())
 	wantClean(t, second)
-	wantStrings(t, "run 2 calls", r.log()[:3], []string{"Login", "Version", "RestartDNS"})
+	// FTL's uptime says it has not restarted since, so restartdns is tried again before any read.
+	wantStrings(t, "run 2 calls", r.log()[:4], []string{"Login", "Version", "FTLUptime", "RestartDNS"})
 	wantStrings(t, "run 2 writes", r.writes(), []string{"RestartDNS"})
 	if got := only(t, second); !got.Restarted || got.RestartPending {
 		t.Errorf("run 2: Restarted = %v, RestartPending = %v; want true, false", got.Restarted, got.RestartPending)

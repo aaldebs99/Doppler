@@ -260,11 +260,7 @@ func (r *replicaRun) cnames(ctx context.Context, ws []write) {
 	sent, all := r.run(ctx, ws)
 	switch r.s.cfg.Sync.CNAMEs.OnChange {
 	case config.OnChangeRestart:
-		if all {
-			r.rep.Restarted = true
-		} else if sent > 0 {
-			r.restartDNS(ctx)
-		}
+		r.settleRestart(ctx, sent, all)
 	case config.OnChangeDefer:
 		if sent > 0 {
 			r.warn(fmt.Sprintf("%d CNAME changes pending FTL restart", sent))
@@ -272,15 +268,34 @@ func (r *replicaRun) cnames(ctx context.Context, ws []write) {
 	}
 }
 
-// restartDNS restarts FTL with restartdns. On failure the replica stays marked so that the next
-// run of this Syncer tries again before it reads anything.
-func (r *replicaRun) restartDNS(ctx context.Context) {
+// settleRestart makes the CNAME writes live under the restart policy. When the last write went
+// through, FTL restarts on its own after answering it, which also makes live anything an earlier
+// run left pending. When it did not but an earlier write did, restartdns stands in for it; if that
+// fails too, the replica is marked pending from now, so the next run of this Syncer can tell
+// whether FTL has restarted since.
+func (r *replicaRun) settleRestart(ctx context.Context, sent int, all bool) {
+	switch {
+	case all:
+		r.rep.Restarted = true
+		r.rep.RestartPending = false
+		r.s.clearPending(r.url)
+	case sent > 0:
+		if !r.restartDNS(ctx) {
+			r.s.markPending(r.url)
+		}
+	}
+}
+
+// restartDNS restarts FTL with restartdns and says whether it did. A success clears any pending
+// flag; a failure is an error that leaves the flag as it is.
+func (r *replicaRun) restartDNS(ctx context.Context) bool {
 	if err := r.c.RestartDNS(ctx); err != nil {
-		r.s.markPending(r.url)
 		r.rep.RestartPending = true
-		r.fail(fmt.Sprintf("CNAME changes saved but FTL not restarted on %s; run 'pihole restartdns' there (or enable webserver.api.allow_destructive)", r.url), "err", err)
-		return
+		r.fail(fmt.Sprintf("CNAME changes saved but FTL not restarted on %s; restart FTL there (e.g. 'pihole restartdns') "+
+			"or enable webserver.api.allow_destructive — Doppler notices the restart on its next run", r.url), "err", err)
+		return false
 	}
 	r.s.clearPending(r.url)
 	r.rep.Restarted = true
+	return true
 }

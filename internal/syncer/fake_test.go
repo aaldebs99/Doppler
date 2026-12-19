@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aaldebs99/doppler/internal/config"
 	"github.com/aaldebs99/doppler/internal/pihole"
@@ -26,6 +27,9 @@ const (
 	// firstNewID is the ID a fake gives the first group or domain created on it, far from any
 	// seeded ID so that a primary ID leaking into a replica write is visible.
 	firstNewID = 100
+	// longUptime is a fake's FTL uptime unless a test sets another: FTL started long before any
+	// test clock's pending restart.
+	longUptime = 24 * time.Hour
 )
 
 var (
@@ -73,6 +77,7 @@ type fault struct {
 type fake struct {
 	mu       sync.Mutex
 	version  string
+	uptime   time.Duration
 	groups   []pihole.Group
 	domains  []pihole.Domain
 	config   map[pihole.ConfigPath]*pihole.ConfigArray
@@ -92,7 +97,7 @@ type fake struct {
 // newFake seeds a v6.9 fake with a copy of s.
 func newFake(s syncer.Snapshot) *fake {
 	f := &fake{
-		version: "v6.9", groups: slices.Clone(s.Groups), readOnly: s.ReadOnly,
+		version: "v6.9", uptime: longUptime, groups: slices.Clone(s.Groups), readOnly: s.ReadOnly,
 		adLists: slices.Clone(s.AdLists), clients: slices.Clone(s.Clients),
 		config: map[pihole.ConfigPath]*pihole.ConfigArray{
 			pihole.PathDNSHosts:     {Values: slices.Clone(s.Hosts.Values), EnvVar: s.Hosts.EnvVar},
@@ -245,6 +250,21 @@ func (f *fake) Version(ctx context.Context) (pihole.Version, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return pihole.ParseVersion(f.version)
+}
+
+func (f *fake) FTLUptime(ctx context.Context) (time.Duration, error) {
+	if err := f.read(ctx, call{method: "FTLUptime"}); err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.uptime, nil
+}
+
+func (f *fake) setUptime(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uptime = d
 }
 
 func (f *fake) Groups(ctx context.Context) ([]pihole.Group, error) {

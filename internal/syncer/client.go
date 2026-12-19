@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"time"
 
 	"github.com/aaldebs99/doppler/internal/config"
 	"github.com/aaldebs99/doppler/internal/pihole"
@@ -13,6 +14,7 @@ type Client interface {
 	Login(ctx context.Context) error
 	Logout(ctx context.Context) error
 	Version(ctx context.Context) (pihole.Version, error)
+	FTLUptime(ctx context.Context) (time.Duration, error)
 
 	Groups(ctx context.Context) ([]pihole.Group, error)
 	AddGroup(ctx context.Context, g pihole.GroupInput) error
