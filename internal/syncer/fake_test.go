@@ -33,7 +33,9 @@ const (
 )
 
 var (
-	errBoom      = errors.New("boom")
+	errBoom = errors.New("boom")
+	// errDown is what a fake answers while FTL is restarting.
+	errDown      = errors.New("connection refused")
 	errForbidden = &pihole.APIError{Method: http.MethodPut, Path: "/api/config", Status: http.StatusForbidden}
 	errEnvPinned = &pihole.APIError{
 		Method: http.MethodPut, Path: "/api/config", Status: http.StatusBadRequest,
@@ -92,6 +94,81 @@ type fake struct {
 	hook func(call)
 	// logoutCtxErrs holds ctx.Err() as each Logout saw it.
 	logoutCtxErrs []error
+
+	// lag is how many FTLUptime reads after each restart request the old FTL still answers, with
+	// its old uptime, before it goes down: FTL answers the request first and restarts after.
+	lag int
+	// stale counts the reads the old FTL still answers since the last restart request.
+	stale int
+	// staleUptime is the uptime the old FTL answers with.
+	staleUptime time.Duration
+	// downPolls is how many FTLUptime reads then fail with errDown, before FTL answers again.
+	downPolls int
+	// down counts the FTLUptime reads still to fail since the last restart.
+	down int
+	// restarts counts FTL restarts: successful restart=true writes and restartdns calls.
+	restarts int
+	// window, when set, hears when FTL goes down for a restart and when it first answers again.
+	window *restartWindow
+	// restarting is set from a restart until FTL first answers again.
+	restarting bool
+}
+
+// restartWindow tracks, across fakes, how many replicas are between an FTL restart and their API
+// answering again, and the most that ever were at once.
+type restartWindow struct {
+	mu       sync.Mutex
+	in, most int
+}
+
+func (w *restartWindow) enter() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.in++
+	w.most = max(w.most, w.in)
+}
+
+func (w *restartWindow) leave() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.in--
+}
+
+func (w *restartWindow) peak() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.most
+}
+
+// restart is FTL restarting after a request that succeeded: the old FTL answers lag more uptime
+// reads, then the API is down for downPolls reads, then the new FTL answers with an uptime that
+// starts again from zero. A request that failed (applied or not) never restarts FTL, so a test can
+// have a CNAME saved and not live.
+func (f *fake) restart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.staleUptime, f.uptime = f.uptime, 0
+	f.stale = f.lag
+	f.down = f.downPolls
+	f.restarts++
+	if f.window != nil && !f.restarting {
+		f.restarting = true
+		f.window.enter()
+	}
+}
+
+// setRestartShape sets, for each later restart, how many uptime reads the old FTL still answers
+// and how many then fail before the new FTL answers.
+func (f *fake) setRestartShape(lag, down int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lag, f.downPolls = lag, down
+}
+
+func (f *fake) restartCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.restarts
 }
 
 // newFake seeds a v6.9 fake with a copy of s.
@@ -258,6 +335,18 @@ func (f *fake) FTLUptime(ctx context.Context) (time.Duration, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stale > 0 {
+		f.stale--
+		return f.staleUptime, nil
+	}
+	if f.down > 0 {
+		f.down--
+		return 0, errDown
+	}
+	if f.restarting {
+		f.restarting = false
+		f.window.leave()
+	}
 	return f.uptime, nil
 }
 
@@ -395,7 +484,7 @@ func configCall(method string, p pihole.ConfigPath, item string, restart bool) c
 }
 
 func (f *fake) AddConfigItem(ctx context.Context, p pihole.ConfigPath, item string, restart bool) error {
-	return f.write(ctx, configCall("AddConfigItem", p, item, restart), func() error {
+	err := f.write(ctx, configCall("AddConfigItem", p, item, restart), func() error {
 		a := f.config[p]
 		if slices.Contains(a.Values, item) {
 			return alreadyPresent()
@@ -403,10 +492,14 @@ func (f *fake) AddConfigItem(ctx context.Context, p pihole.ConfigPath, item stri
 		a.Values = append(a.Values, item)
 		return nil
 	})
+	if err == nil && restart {
+		f.restart()
+	}
+	return err
 }
 
 func (f *fake) DeleteConfigItem(ctx context.Context, p pihole.ConfigPath, item string, restart bool) error {
-	return f.write(ctx, configCall("DeleteConfigItem", p, item, restart), func() error {
+	err := f.write(ctx, configCall("DeleteConfigItem", p, item, restart), func() error {
 		a := f.config[p]
 		i := slices.Index(a.Values, item)
 		if i < 0 {
@@ -415,6 +508,10 @@ func (f *fake) DeleteConfigItem(ctx context.Context, p pihole.ConfigPath, item s
 		a.Values = slices.Delete(a.Values, i, i+1)
 		return nil
 	})
+	if err == nil && restart {
+		f.restart()
+	}
+	return err
 }
 
 func (f *fake) AdLists(ctx context.Context) ([]pihole.AdList, error) {
@@ -436,7 +533,11 @@ func (f *fake) Clients(ctx context.Context) ([]pihole.ClientEntry, error) {
 }
 
 func (f *fake) RestartDNS(ctx context.Context) error {
-	return f.write(ctx, call{method: "RestartDNS"}, func() error { return nil })
+	err := f.write(ctx, call{method: "RestartDNS"}, func() error { return nil })
+	if err == nil {
+		f.restart()
+	}
+	return err
 }
 
 // fleet hands out the fakes by URL and records every instance the Syncer asked for.

@@ -22,7 +22,8 @@ const (
 )
 
 // Syncer runs syncs from the primary to every replica. It remembers, across runs, the replicas
-// whose CNAME changes are saved but not yet live, and since when.
+// whose CNAME changes are saved but not yet live, and since when, and it lets one replica at a time
+// restart FTL, across overlapping runs too.
 type Syncer struct {
 	cfg     config.Config
 	factory ClientFactory
@@ -35,6 +36,14 @@ type Syncer struct {
 	// pendingSince holds, by replica URL, when the replica's CNAME changes were last saved without
 	// FTL restarting. Any FTL start after that time has made them live.
 	pendingSince map[string]time.Time
+
+	// restartMu lets one replica at a time through the part of its sync that may restart FTL, and
+	// keeps it there until its API answers again (see lockRestarts).
+	restartMu sync.Mutex
+	// readyTimeout bounds that wait; readyPoll is the first pause between its polls. Tests shorten
+	// both.
+	readyTimeout time.Duration
+	readyPoll    time.Duration
 }
 
 // New builds a Syncer. A nil log discards everything.
@@ -52,7 +61,10 @@ func New(cfg config.Config, factory ClientFactory, log *slog.Logger) *Syncer {
 		Prune:             cfg.Prune.Enabled,
 		AllowEmptyPrimary: cfg.Prune.AllowEmptyPrimary,
 	}
-	return &Syncer{cfg: cfg, factory: factory, log: log, opts: opts, now: time.Now, pendingSince: map[string]time.Time{}}
+	return &Syncer{
+		cfg: cfg, factory: factory, log: log, opts: opts, now: time.Now, pendingSince: map[string]time.Time{},
+		readyTimeout: readyTimeout, readyPoll: readyPoll,
+	}
 }
 
 // Run syncs once: it reads the primary, then syncs the replicas concurrently. If the primary cannot
@@ -102,6 +114,9 @@ type replicaRun struct {
 	groupIDs map[string]int
 	// stopped is set by the first failed write; no write follows it.
 	stopped bool
+	// restartedAt is set, while the replica holds the restart lock, to just before the request
+	// that restarted FTL.
+	restartedAt time.Time
 }
 
 func (s *Syncer) syncReplica(ctx context.Context, inst config.Instance, primary Snapshot) ReplicaReport {
@@ -173,39 +188,6 @@ func (r *replicaRun) versionOK(ctx context.Context) bool {
 	return true
 }
 
-// settlePendingRestart deals with a replica whose earlier CNAME changes never went live, before
-// anything is read. If FTL has started since (someone restarted it by hand, say), the changes are
-// live and the flag goes. Otherwise Doppler tries restartdns again; if that fails too, the replica
-// stays pending from the same moment. A dry run leaves the flag alone.
-func (r *replicaRun) settlePendingRestart(ctx context.Context) {
-	if r.s.cfg.DryRun {
-		return
-	}
-	since, pending := r.s.pending(r.url)
-	if !pending {
-		return
-	}
-	if r.ftlStartedAfter(ctx, since) {
-		r.s.clearPending(r.url)
-		r.log.Info("FTL restarted since the missed restart; pending flag cleared")
-		return
-	}
-	r.log.Info("retrying the FTL restart a previous run could not make")
-	r.restartDNS(ctx)
-}
-
-// ftlStartedAfter says whether FTL on the replica (re)started after t, from its uptime. Only
-// Doppler's clock is involved, so clock skew between the hosts does not matter. An unreadable
-// uptime counts as no restart.
-func (r *replicaRun) ftlStartedAfter(ctx context.Context, t time.Time) bool {
-	uptime, err := r.c.FTLUptime(ctx)
-	if err != nil {
-		r.warn(fmt.Sprintf("could not read FTL uptime on %s: %v", r.url, err))
-		return false
-	}
-	return r.s.now().Add(-uptime).After(t)
-}
-
 // record copies into the report what planning decided not to do. A guarded kind is an error:
 // the primary may have lost its data.
 func (r *replicaRun) record(p ReplicaPlan) {
@@ -234,26 +216,4 @@ func (r *replicaRun) planned(ws []write) {
 		r.log.Info("planned write", "planned", true, "kind", w.kind, "op", w.verb, "item", w.item)
 		r.count(w)
 	}
-}
-
-// pending reports whether the replica is restart-pending, and since when.
-func (s *Syncer) pending(url string) (since time.Time, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	since, ok = s.pendingSince[url]
-	return since, ok
-}
-
-// markPending records that the replica's CNAME changes were saved just now without a restart.
-func (s *Syncer) markPending(url string) {
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pendingSince[url] = now
-}
-
-func (s *Syncer) clearPending(url string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.pendingSince, url)
 }

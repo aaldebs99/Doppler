@@ -63,6 +63,12 @@ func IsNotFound(err error) bool {
 	return ae != nil && ae.Status == http.StatusNotFound
 }
 
+// IsUnauthorized reports a 401: the session is missing, expired or was dropped.
+func IsUnauthorized(err error) bool {
+	ae := asAPIError(err)
+	return ae != nil && ae.Status == http.StatusUnauthorized
+}
+
 // IsForbidden reports a 403.
 func IsForbidden(err error) bool {
 	ae := asAPIError(err)

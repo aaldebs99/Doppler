@@ -99,7 +99,8 @@ func TestRun_PendingRetriedWhenFTLNotRestarted(t *testing.T) {
 	r.clearFault("RestartDNS")
 	second := s.Run(t.Context())
 	wantClean(t, second)
-	wantStrings(t, "run 2 calls", r.log()[:4], []string{"Login", "Version", "FTLUptime", "RestartDNS"})
+	// The retried restart is waited out before anything is read.
+	wantStrings(t, "run 2 calls", r.log()[:6], []string{"Login", "Version", "FTLUptime", "RestartDNS", "FTLUptime", "Groups"})
 	wantStrings(t, "run 2 writes", r.writes(), []string{"RestartDNS"})
 	if got := only(t, second); !got.Restarted || got.RestartPending {
 		t.Errorf("run 2: Restarted = %v, RestartPending = %v; want true, false", got.Restarted, got.RestartPending)
@@ -109,7 +110,13 @@ func TestRun_PendingRetriedWhenFTLNotRestarted(t *testing.T) {
 func TestRun_PendingUptimeErrorFallsBackToRestartDNS(t *testing.T) {
 	s, r, clk, _ := pendingRun1(t, (*fake).failApplied)
 	clk.advance(10 * time.Minute)
+	// The uptime cannot be read before the restart; the restarted FTL answers it again.
 	r.fail("FTLUptime", errBoom)
+	r.setHook(func(c call) {
+		if c.method == "RestartDNS" {
+			r.clearFault("FTLUptime")
+		}
+	})
 	r.clearFault("RestartDNS")
 	second := s.Run(t.Context())
 	wantClean(t, second)

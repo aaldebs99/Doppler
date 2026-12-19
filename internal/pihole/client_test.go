@@ -256,6 +256,7 @@ func TestDo_DecodesAPIError(t *testing.T) {
 		{"dup message", 400, `{"error":{"key":"bad_request","message":"Item already present","hint":null}}`, IsAlreadyPresent},
 		{"not found", 404, `{"error":{"key":"not_found","message":"Item not found"}}`, IsNotFound},
 		{"forbidden", 403, `{"error":{"key":"forbidden","message":"Forbidden"}}`, IsForbidden},
+		{"unauthorized", 401, `{"error":{"key":"unauthorized","message":"Unauthorized"}}`, IsUnauthorized},
 		{"env pinned", 400, `{"error":{"key":"bad_request","message":"Config items set via environment variables cannot be changed via the API"}}`, IsEnvPinned},
 	}
 	for _, tt := range tests {

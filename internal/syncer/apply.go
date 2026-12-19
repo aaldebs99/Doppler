@@ -184,22 +184,36 @@ func (r *replicaRun) apply(ctx context.Context, ws writeSet) {
 	r.cnames(ctx, ws.cnames)
 }
 
-// run sends ws in order until one fails. It returns how many went through and whether all of
-// them did, the last one included.
-func (r *replicaRun) run(ctx context.Context, ws []write) (sent int, all bool) {
+// outcome is how a sequence of writes ended.
+type outcome struct {
+	// sent counts the writes that went through.
+	sent int
+	// all says that every write went through, the last one included.
+	all bool
+	// unknown says that the write that failed may have been applied anyway: it was not refused
+	// with a 4xx, so the answer may be what was lost (a network error, a timeout, or a 5xx once the
+	// retries ran out).
+	unknown bool
+}
+
+// run sends ws in order until one fails, and says how that went.
+func (r *replicaRun) run(ctx context.Context, ws []write) outcome {
+	var o outcome
 	for _, w := range ws {
 		if r.stopped {
-			return sent, false
+			return o
 		}
 		if err := w.send(ctx, r); err != nil {
 			r.writeFailed(w, err)
-			return sent, false
+			o.unknown = !pihole.IsDefinitive(err)
+			return o
 		}
-		sent++
+		o.sent++
 		r.count(w)
 		r.log.Debug("wrote", "kind", w.kind, "op", w.verb, "item", w.item, "restart", w.restart)
 	}
-	return sent, sent > 0
+	o.all = o.sent > 0
+	return o
 }
 
 // writeFailed records a failed write. A config write the replica refuses for its session
@@ -250,52 +264,4 @@ func (r *replicaRun) domainInput(d DomainItem) (pihole.DomainInput, error) {
 		ids = append(ids, id)
 	}
 	return pihole.DomainInput{Domain: d.Domain, Type: d.Type, Kind: d.Kind, Comment: d.Comment, Groups: ids, Enabled: d.Enabled}, nil
-}
-
-// cnames sends the CNAME writes and settles the restart. FTL saves CNAMEs even with
-// ?restart=false, so once any CNAME write went through, the change must be made live: by the last
-// write's own restart, by one restartdns when that write did not go through, or, under defer, by
-// whoever restarts FTL next.
-func (r *replicaRun) cnames(ctx context.Context, ws []write) {
-	sent, all := r.run(ctx, ws)
-	switch r.s.cfg.Sync.CNAMEs.OnChange {
-	case config.OnChangeRestart:
-		r.settleRestart(ctx, sent, all)
-	case config.OnChangeDefer:
-		if sent > 0 {
-			r.warn(fmt.Sprintf("%d CNAME changes pending FTL restart", sent))
-		}
-	}
-}
-
-// settleRestart makes the CNAME writes live under the restart policy. When the last write went
-// through, FTL restarts on its own after answering it, which also makes live anything an earlier
-// run left pending. When it did not but an earlier write did, restartdns stands in for it; if that
-// fails too, the replica is marked pending from now, so the next run of this Syncer can tell
-// whether FTL has restarted since.
-func (r *replicaRun) settleRestart(ctx context.Context, sent int, all bool) {
-	switch {
-	case all:
-		r.rep.Restarted = true
-		r.rep.RestartPending = false
-		r.s.clearPending(r.url)
-	case sent > 0:
-		if !r.restartDNS(ctx) {
-			r.s.markPending(r.url)
-		}
-	}
-}
-
-// restartDNS restarts FTL with restartdns and says whether it did. A success clears any pending
-// flag; a failure is an error that leaves the flag as it is.
-func (r *replicaRun) restartDNS(ctx context.Context) bool {
-	if err := r.c.RestartDNS(ctx); err != nil {
-		r.rep.RestartPending = true
-		r.fail(fmt.Sprintf("CNAME changes saved but FTL not restarted on %s; restart FTL there (e.g. 'pihole restartdns') "+
-			"or enable webserver.api.allow_destructive — Doppler notices the restart on its next run", r.url), "err", err)
-		return false
-	}
-	r.s.clearPending(r.url)
-	r.rep.Restarted = true
-	return true
 }

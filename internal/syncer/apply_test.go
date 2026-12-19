@@ -61,8 +61,9 @@ func TestRun_WriteOrder(t *testing.T) {
 		"Login", "Version", "Groups", "Domains", "ConfigArray dns/hosts", "ConfigArray dns/cnameRecords",
 		"ConfigReadOnly", "AdLists", "Clients",
 	}
-	// The groups are read again after the group adds, for the new IDs the domain writes need.
-	want := slices.Concat(reads, mixedWrites[:2], []string{"Groups"}, mixedWrites[2:], []string{"Logout"})
+	// The groups are read again after the group adds, for the new IDs the domain writes need. After
+	// the restart, the uptime says the restarted FTL answers, and only then does the session end.
+	want := slices.Concat(reads, mixedWrites[:2], []string{"Groups"}, mixedWrites[2:], []string{"FTLUptime", "Logout"})
 	wantStrings(t, "replica calls", r.log(), want)
 	got := only(t, rep)
 	wantCounts(t, got, mixedCounts)
