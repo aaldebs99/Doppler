@@ -143,7 +143,9 @@ run = "go -C tools/xtask tool xtask ratchet pins"
 
 [tasks."ratchet:test"]
 description = "Unit tests for the ratchets themselves (CI gate)"
-run = "go -C tools/xtask test -race ./..."
+# -count=1 as in test:go, and more so here: the repo tests shell out to git, whose state and
+# environment Go's test cache cannot see.
+run = "go -C tools/xtask test -race -count=1 ./..."
 
 [tasks.ratchet]
 description = "Run every ratchet"

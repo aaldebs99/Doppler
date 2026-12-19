@@ -51,9 +51,27 @@ func ListFiles(ctx context.Context, root string) ([]string, error) {
 	}), nil
 }
 
-// output runs cmd and returns its stdout. The error carries the command's own stderr, which is the
-// useful part.
+// inheritedGitVars are the location variables git exports to hooks. Inside a linked worktree a hook
+// gets an absolute GIT_DIR and no GIT_WORK_TREE, which makes git take the CURRENT directory as the
+// top level: run from tools/xtask, the gates would scan only their own files and pass. Every git
+// command here therefore finds the repository from its working directory alone, as the
+// pre-commit framework does.
+var inheritedGitVars = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
+}
+
+// cleanEnv is environ without inheritedGitVars.
+func cleanEnv(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(inheritedGitVars, name)
+	})
+}
+
+// output runs cmd, with the inherited git location variables removed, and returns its stdout. The
+// error carries the command's own stderr, which is the useful part.
 func output(cmd *exec.Cmd) (string, error) {
+	cmd.Env = cleanEnv(os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
