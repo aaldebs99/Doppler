@@ -24,16 +24,28 @@ import (
 	"time"
 )
 
-// piholeImage is the Pi-hole under test, pinned by version and digest. It comes from Docker Hub,
-// where Renovate gets the release dates its 3-day soak needs.
+// The Pi-hole images under test, pinned by version and digest. Both come from Docker Hub, where
+// Renovate gets the release dates its 3-day soak needs. Every scenario runs against each of them.
 //
-// jacklul/pihole is the official Pi-hole image with pihole-updatelists added on top: the same FTL
-// and the same API, which is all Doppler talks to. It is what the maintainer runs in production,
-// so the tests exercise the Pi-hole Doppler actually syncs. The official pihole/pihole image would
-// work the same here.
-//
-// renovate: datasource=docker depName=jacklul/pihole
-const piholeImage = "jacklul/pihole:2026.11.0@sha256:477bcfdc5d6f32d8dc67ba0a0d71e154197dbabbc1be632f0aaf085102276223"
+// officialImage is what most people run. jacklulImage is the official image with
+// pihole-updatelists added on top (the same FTL and API), and what the maintainer runs in
+// production.
+const (
+	// renovate: datasource=docker depName=pihole/pihole
+	officialImage = "pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778"
+	// renovate: datasource=docker depName=jacklul/pihole
+	jacklulImage = "jacklul/pihole:2026.11.0@sha256:477bcfdc5d6f32d8dc67ba0a0d71e154197dbabbc1be632f0aaf085102276223"
+)
+
+// piholeImages names each image for its subtest.
+var piholeImages = []struct{ name, ref string }{
+	{"official", officialImage},
+	{"jacklul", jacklulImage},
+}
+
+// dopplerImage is the Doppler image TestMain builds from the repository's Dockerfile: the
+// artifact users deploy, run by the container scenario.
+const dopplerImage = "doppler:e2e"
 
 const (
 	// startTimeout bounds a fresh container's first boot (database creation, gravity import).
@@ -58,8 +70,9 @@ var (
 	dopplerBin string
 )
 
-// TestMain skips the package without docker and builds ./cmd/doppler into test/e2e/tmp. In CI
-// (CI set) a missing docker is a failure: a silent skip there would pass a job that tested nothing.
+// TestMain skips the package without docker, builds ./cmd/doppler into test/e2e/tmp and the Doppler
+// image as doppler:e2e. In CI (CI set) a missing docker is a failure: a silent skip there would pass
+// a job that tested nothing.
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 	if out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
@@ -77,7 +90,24 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	dopplerBin = bin
+	if err := buildImage(ctx); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "e2e:", err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
+}
+
+// buildImage builds the repository's Dockerfile as dopplerImage. BuildKit's cache keeps repeat
+// builds fast; the tag is overwritten on every run.
+func buildImage(ctx context.Context) error {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return err
+	}
+	if _, err := docker(ctx, nil, "build", "--quiet", "--build-arg", "VERSION=e2e", "--tag", dopplerImage, root); err != nil {
+		return fmt.Errorf("build the doppler image: %w", err)
+	}
+	return nil
 }
 
 // buildDoppler compiles cmd/doppler into tmp/doppler next to this package (gitignored).
@@ -155,10 +185,10 @@ func newNetwork(t *testing.T, id string) string {
 // container is one Pi-hole this harness started. URL is http://127.0.0.1:<published port>.
 type container struct{ Name, URL, Password string }
 
-// startPihole starts a Pi-hole on network with a random API password and its web port published
-// on a random loopback port, and waits until it answers logins and DNS. At cleanup it is removed,
-// after its FTL.log tail is printed if the test failed.
-func startPihole(t *testing.T, network, name string, extraEnv ...string) container {
+// startPihole starts image on network with a random API password and its web port published on a
+// random loopback port, and waits until it answers logins and DNS. At cleanup it is removed, after
+// its FTL.log tail is printed if the test failed.
+func startPihole(t *testing.T, image, network, name string, extraEnv ...string) container {
 	t.Helper()
 	c := container{Name: name, Password: randomHex(t, 16)}
 	args := []string{
@@ -169,7 +199,7 @@ func startPihole(t *testing.T, network, name string, extraEnv ...string) contain
 	for _, e := range extraEnv {
 		args = append(args, "-e", e)
 	}
-	args = append(args, piholeImage)
+	args = append(args, image)
 	// Registered first: a run that fails after creating the container must not leave it behind.
 	t.Cleanup(func() { removeContainer(t, c) })
 	if _, err := docker(t.Context(), []string{"FTLCONF_webserver_api_password=" + c.Password}, args...); err != nil {

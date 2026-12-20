@@ -31,20 +31,32 @@ const (
 )
 
 // env is the shared cast: P the primary, R a replica with stale and extra entries, RO a replica
-// whose dns.hosts is pinned by an environment variable.
-type env struct{ p, r, ro container }
+// whose dns.hosts is pinned by an environment variable, all on network.
+type env struct {
+	network  string
+	p, r, ro container
+}
 
 func (e *env) all() []container { return []container{e.p, e.r, e.ro} }
 
+// TestE2E runs every scenario against each Pi-hole image, one after the other, each image with its
+// own network and containers.
 func TestE2E(t *testing.T) {
 	requireDocker(t)
+	for _, img := range piholeImages {
+		t.Run(img.name, func(t *testing.T) { runScenarios(t, img.ref) })
+	}
+}
+
+func runScenarios(t *testing.T, image string) {
 	id := randomHex(t, 3)
 	network := newNetwork(t, id)
 	prefix := "doppler-e2e-" + id
 	e := &env{
-		p:  startPihole(t, network, prefix+"-primary"),
-		r:  startPihole(t, network, prefix+"-replica"),
-		ro: startPihole(t, network, prefix+"-pinned", "FTLCONF_dns_hosts="+pinnedHost),
+		network: network,
+		p:       startPihole(t, image, network, prefix+"-primary"),
+		r:       startPihole(t, image, network, prefix+"-replica"),
+		ro:      startPihole(t, image, network, prefix+"-pinned", "FTLCONF_dns_hosts="+pinnedHost),
 	}
 	seedPrimary(t, e.p)
 	seedReplica(t, e.r)
@@ -55,6 +67,7 @@ func TestE2E(t *testing.T) {
 		{"converges_without_restart", convergesWithoutRestart},
 		{"second_run_writes_nothing", secondRunWritesNothing},
 		{"binary_one_shot", binaryOneShot},
+		{"container_serve", containerServe},
 		{"cname_restart_mode", cnameRestartMode},
 		{"cname_defer_mode", cnameDeferMode},
 		{"no_leaked_sessions", noLeakedSessions},

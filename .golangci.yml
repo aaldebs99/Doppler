@@ -83,6 +83,14 @@ linters:
         linters:
           - gosec
         text: "G204"
+      # The container scenario mounts its config and password files into the Doppler image, which
+      # runs as its own user (65532), so the temp directory and files must be world-readable, as a
+      # Kubernetes Secret volume is by default (0644). They are throwaway test passwords in a
+      # per-test temp dir, so G302 (permissions above 0600) is waived for that one file only.
+      - path: ^test/e2e/container_test\.go$
+        linters:
+          - gosec
+        text: "G302"
 
 issues:
   # Report every finding, not the first 50 per linter / 3 identical ones.

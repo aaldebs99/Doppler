@@ -156,9 +156,12 @@ run = "go test -race -count=1 ./..."
 
 [tasks."test:e2e"]
 description = "End-to-end tests against real Pi-hole containers (CI gate; needs Docker)"
-# test/e2e starts three Pi-hole containers (the image is pinned in test/e2e/harness_test.go) on a
-# private docker network named doppler-e2e-<id>, syncs between them in process and with the built
-# binary, and removes everything it started when it ends. It never touches any other Pi-hole.
+# test/e2e builds the Doppler image (doppler:e2e) and, for each pinned Pi-hole image (official
+# pihole/pihole and jacklul/pihole, pinned in test/e2e/harness_test.go), starts three Pi-hole
+# containers on a private docker network named doppler-e2e-<id>. It syncs between them in process,
+# with the built binary, and with the image running `serve` hardened as deployed (read-only,
+# non-root, no capabilities), and removes every container it started when it ends. It never
+# touches any other Pi-hole.
 # The `e2e` build tag keeps it out of test:go. Without Docker it skips, except where CI is set,
 # where it fails: a skipped gate would pass having tested nothing. DOPPLER_E2E_KEEP=1 leaves the
 # containers running for inspection.
