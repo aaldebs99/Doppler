@@ -6,7 +6,11 @@ Tools like nebula-sync copy whole configuration blobs through Teleporter, and ev
 
 ## What it syncs
 
-Doppler syncs allow and deny domains (exact and regex, with their comment, enabled flag and groups), groups (matched by name), local DNS host records (`dns.hosts`) and CNAME records (`dns.cnameRecords`) from one primary to any number of replicas. It does not sync adlists, clients, DHCP, gravity or any other configuration. Each of the four kinds can be switched off.
+Doppler syncs allow and deny domains (exact and regex, with their comment, enabled flag and groups), groups (matched by name), adlists, clients, local DNS host records (`dns.hosts`) and CNAME records (`dns.cnameRecords`) from one primary to any number of replicas. An adlist is matched by its type (allow or block) and exact address, and synced with its comment, enabled flag and groups. A client is matched by its identifier (an IP address, CIDR range, MAC address or hostname; the match ignores case and the replica keeps its own spelling) and synced with its comment and groups. It does not sync DHCP or any other configuration. Each of the six kinds can be switched off.
+
+Writing adlists or clients never restarts FTL: Pi-hole reloads its lists itself. A changed adlist only blocks once gravity has been rebuilt on the replica, which `sync.adlists.gravity` controls. With `never` (the default), changes take effect at the replica's next gravity run (its own schedule, or `pihole -g`), and Doppler warns `<n> adlist changes take effect at the next gravity run on <url>` when it wrote adlists. It says nothing when an adlist write's outcome was unknown (a timeout or a lost answer). With `onChange`, Doppler runs gravity once on each replica whose adlists changed in that run, one replica at a time (it shares the lock that serialises FTL restarts), waiting up to 15 minutes and never retrying. Gravity is heavy, since it downloads and rebuilds every list, but it does not restart FTL. If gravity is already running on the replica, that is a warning, not a failure. A dry run only logs `planned gravity`.
+
+If a replica loads its own adlists, for example with pihole-updatelists and `ADLISTS_URL`, prune deletes them unless the primary has them too. Add them to the primary, or set `prune.enabled: false`.
 
 ## Quick start
 
@@ -29,7 +33,7 @@ The commands are `version`, `validate` (check the configuration and print it wit
 
 ## The no-restart guarantee, and its limits
 
-Domains, groups and host records never restart FTL. A domain write makes FTL reload its lists, and host records are re-read by dnsmasq's hosts directory watcher. Doppler needs no gravity run for either.
+Domains, groups, adlists, clients and host records never restart FTL. A domain write makes FTL reload its lists, and host records are re-read by dnsmasq's hosts directory watcher. Doppler needs no gravity run for domains or host records; adlists are the one case where a gravity run is useful (see above).
 
 CNAME records are the exception, because FTL only applies them on restart. With `sync.cnames.onChange: restart` (the default), a run that changes CNAMEs restarts FTL on that replica exactly once: the last CNAME write carries `restart=true`, and if the final CNAME write fails or its outcome is unknown (a timeout or a lost answer, which may still have saved it), Doppler falls back to one `POST /api/action/restartdns`, which it never retries. A run with no changes never restarts anything. With `onChange: defer`, Doppler never restarts FTL. It logs `N CNAME changes pending FTL restart`, and the changes go live at the next restart of FTL, whenever that happens.
 
@@ -67,7 +71,7 @@ With `prune.enabled` (the default), anything on a replica that the primary lacks
 
 ## Groups
 
-Groups are matched by name, because numeric IDs differ between instances. The `Default` group is never deleted. Prune never deletes a replica group that a replica adlist, client or domain still uses; such groups are logged as kept. A group deleted on the primary goes from the replicas in the same run that unlinks its domains. With `sync.groups: false`, the replica's groups are its own: a synced domain's membership is the primary's, mapped by name onto groups that already exist on the replica (a primary group the replica lacks is left out, with a warning), plus the domain's memberships on the replica in groups the primary does not have, which Doppler leaves alone.
+Groups are matched by name, because numeric IDs differ between instances. The `Default` group is never deleted. Prune never deletes a replica group that something staying on the replica still uses; such groups are logged as kept. What stays is judged after the run's own changes: with a kind synced and prune on, replica-only adlists, clients or domains of that kind are pruned, so they no longer protect their groups, while entries of a kind that is switched off are the replica's own and still do. A group deleted on the primary therefore goes from the replicas in the same run that unlinks or removes its adlists, clients and domains. With `sync.groups: false`, the replica's groups are its own: a synced domain's, adlist's or client's membership is the primary's, mapped by name onto groups that already exist on the replica (a primary group the replica lacks is left out, with a warning), plus its memberships on the replica in groups the primary does not have, which Doppler leaves alone.
 
 ## Health, status and webhooks
 
@@ -90,9 +94,10 @@ If `webhooks.success` or `webhooks.failure` is set, Doppler POSTs that same JSON
 | `SYNC_GRAVITY_DOMAIN_LIST`                                                                          | `sync.domains`                                                                                                |
 | `SYNC_GRAVITY_GROUP`                                                                                | `sync.groups`                                                                                                 |
 | `SYNC_CONFIG_DNS`                                                                                   | `sync.dnsHosts` and `sync.cnames`; only hosts and CNAMEs, other `dns.*` keys are not synced                   |
-| `SYNC_GRAVITY_AD_LIST*`, `SYNC_GRAVITY_CLIENT*`                                                     | Not supported yet                                                                                             |
+| `SYNC_GRAVITY_AD_LIST`, `SYNC_GRAVITY_AD_LIST_BY_GROUP`                                             | `sync.adlists`                                                                                                |
+| `SYNC_GRAVITY_CLIENT`, `SYNC_GRAVITY_CLIENT_BY_GROUP`                                               | `sync.clients`                                                                                                |
 | `SYNC_CONFIG_DHCP`, `_NTP`, `_RESOLVER`, `_DATABASE`, `_MISC`, `_DEBUG`, `SYNC_GRAVITY_DHCP_LEASES` | Not supported yet                                                                                             |
-| `RUN_GRAVITY`                                                                                       | Not needed: domain changes reload the lists without gravity                                                   |
+| `RUN_GRAVITY`                                                                                       | `sync.adlists.gravity: onChange`, which runs only when adlists changed; `never` matches `RUN_GRAVITY=false`   |
 | `CLIENT_SKIP_TLS_VERIFICATION`                                                                      | `http.tlsSkipVerify`                                                                                          |
 | `CLIENT_TIMEOUT_SECONDS`                                                                            | `http.timeout`                                                                                                |
 | `CLIENT_RETRY_DELAY_SECONDS`                                                                        | Not applicable: `http.retries` uses exponential backoff                                                       |

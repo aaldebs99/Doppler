@@ -63,7 +63,9 @@ git-cliff builds the changelog from them.
   golangci-lint. The limits are 25 per function and a **sum** of 200 per file. A file over the
   file cap needs code moved to another file; a helper in the same file does not help. Details are
   in `docs/ratchets.md`.
-- **Every config key is documented.** Add the field with a default in `internal/config/config.go`, document it in `config/doppler.example.yaml` (a `# Var:` line and a description), and it is settable as `DOPPLER_…`; `TestExampleDocumentsEveryKey` fails CI otherwise.
+- **Every config key is documented.** Add the field with a default in `internal/config/config.go`,
+  document it in `config/doppler.example.yaml` (a `# Var:` line and a description), and it is
+  settable as `DOPPLER_…`; `TestExampleDocumentsEveryKey` fails CI otherwise.
 - **Strong types.** Model states as typed string enums (`type Mode string` plus constants) and
   switch on them exhaustively: the `exhaustive` linter is configured so that a `default:` branch
   does not count, so a new value breaks every switch that forgot it. No mode bools in APIs; a

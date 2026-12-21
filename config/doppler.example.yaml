@@ -1,7 +1,8 @@
 # Copy this file to /etc/doppler/doppler.yaml, or pass it with --config or set DOPPLER_CONFIG to
 # its path. In Kubernetes, mount it from a ConfigMap and keep the passwords in a Secret, read
 # through passwordFile (or supplied as environment variables). Every key is shown below with
-# its default, except the ones that have no sensible default (the instances and the schedule).
+# its default, except the instances and the schedule, and the passwords and webhook URLs, which
+# have no value by default and are commented out.
 #
 # Each option lists its environment variable first. The name is DOPPLER_ plus the key path in
 # UPPER_SNAKE_CASE, splitting camelCase words: sync.cnames.onChange is
@@ -9,7 +10,9 @@
 # DOPPLER_REPLICAS_0_URL, and <N> below stands for that number.
 #
 # Environment variables override the file. Unknown keys in the file and unknown DOPPLER_*
-# variables prevent startup. There is no ${VAR} expansion in this file: give secrets through
+# variables prevent startup, except the variables Kubernetes service links create for Services
+# whose names start with doppler (DOPPLER_SERVICE_HOST, say), which are ignored unless they name
+# a real key. There is no ${VAR} expansion in this file: give secrets through
 # a *File key or the environment. A secret file that is empty is an error, and a password given
 # through the environment wins over the file's passwordFile.
 
