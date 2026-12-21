@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,6 +35,10 @@ const (
 	blockedAnswer = "0.0.0.0"
 	// blockedTimeout bounds the wait for a replica to block gravityDomain after its gravity run.
 	blockedTimeout = 60 * time.Second
+	// gravityBudget bounds each sync of the gravity scenario, both replicas' gravity runs included.
+	// Pi-hole's own 15-minute GravityTimeout per replica would overrun go test's 20-minute timeout,
+	// which panics without running any cleanup and so leaves the containers behind.
+	gravityBudget = 4 * time.Minute
 	// pinnedHost is RO's dns.hosts, pinned through FTLCONF_dns_hosts.
 	pinnedHost = "10.9.9.9 pinned.lan"
 	// blockList is the adlist P and R both have, with different comments.
@@ -188,6 +193,14 @@ func (l *testLog) String() string {
 // t.Log, and then settles every container. mutate adjusts the default configuration.
 func (e *env) syncOnce(t *testing.T, mutate func(*config.Config)) outcome {
 	t.Helper()
+	return e.syncWithin(t, 0, mutate)
+}
+
+// syncWithin is syncOnce with the run bounded by budget; 0 leaves it bounded by the test alone. A
+// run that overruns its budget fails the test with the replicas' errors, which name the call that
+// was cut short.
+func (e *env) syncWithin(t *testing.T, budget time.Duration, mutate func(*config.Config)) outcome {
+	t.Helper()
 	cfg := config.Default()
 	cfg.Primary = instance(e.p)
 	cfg.Replicas = []config.Instance{instance(e.r), instance(e.ro)}
@@ -209,7 +222,20 @@ func (e *env) syncOnce(t *testing.T, mutate func(*config.Config)) outcome {
 	}
 	before := e.marks(t)
 	started := time.Now()
-	rep := syncer.New(cfg, factory, log).Run(t.Context())
+	ctx := t.Context()
+	if budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	rep := syncer.New(cfg, factory, log).Run(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		var errs []string
+		for _, r := range rep.Replicas {
+			errs = append(errs, r.Errors...)
+		}
+		t.Fatalf("the run overran its %v budget; replica errors: %q", budget, errs)
+	}
 	out := outcome{rep: rep, logs: logs.String(), started: started, before: before}
 	var restarted []container
 	for _, c := range []container{e.r, e.ro} {
@@ -476,12 +502,13 @@ func gravityOnChange(t *testing.T, e *env) {
 	withSession(t, e.p, func(cl *pihole.Client) {
 		addAdLists(t, cl, pihole.AdListInput{
 			Address: "file://" + gravityListPath, Type: pihole.AdListBlock, Comment: "added for gravity",
+			// An adlist with no groups applies to no client, so it names the Default group that
+			// dig's client (127.0.0.1) falls into.
 			Groups: []int{groupIDs(t, cl)["Default"]}, Enabled: true,
 		})
 	})
-	onChange := func(c *config.Config) { c.Sync.AdLists.Gravity = config.GravityOnChange }
 
-	out := e.syncOnce(t, onChange)
+	out := e.syncGravity(t)
 	requireOK(t, out.rep)
 	for _, c := range []container{e.r, e.ro} {
 		r := replica(t, out.rep, c)
@@ -501,7 +528,7 @@ func gravityOnChange(t *testing.T, e *env) {
 		t.Errorf("P blocks %s, but Doppler never runs gravity on the primary", gravityDomain)
 	}
 
-	again := e.syncOnce(t, onChange)
+	again := e.syncGravity(t)
 	requireOK(t, again.rep)
 	if n := again.rep.Writes(); n != 0 {
 		t.Errorf("the run after gravity made %d writes, want 0: %+v", n, again.rep.Replicas)
@@ -512,6 +539,14 @@ func gravityOnChange(t *testing.T, e *env) {
 		}
 	}
 	e.noRestarts(t, again, e.all()...)
+}
+
+// syncGravity syncs with gravity: onChange within gravityBudget. A gravity run that stalls is cut
+// short at the budget and fails the scenario with a "gravity on <replica>" error, so that cleanup
+// still removes the containers.
+func (e *env) syncGravity(t *testing.T) outcome {
+	t.Helper()
+	return e.syncWithin(t, gravityBudget, func(c *config.Config) { c.Sync.AdLists.Gravity = config.GravityOnChange })
 }
 
 func noLeakedSessions(t *testing.T, e *env) {
