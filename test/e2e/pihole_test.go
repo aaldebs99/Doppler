@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,20 @@ func addDomains(t *testing.T, cl *pihole.Client, domains ...pihole.DomainInput) 
 	}
 }
 
+func addAdLists(t *testing.T, cl *pihole.Client, lists ...pihole.AdListInput) {
+	t.Helper()
+	for _, a := range lists {
+		must(t, cl.AddAdList(t.Context(), a))
+	}
+}
+
+func addClients(t *testing.T, cl *pihole.Client, clients ...pihole.ClientInput) {
+	t.Helper()
+	for _, c := range clients {
+		must(t, cl.AddClient(t.Context(), c))
+	}
+}
+
 // addConfig adds config array items without restarting FTL.
 func addConfig(t *testing.T, cl *pihole.Client, p pihole.ConfigPath, items ...string) {
 	t.Helper()
@@ -111,59 +126,116 @@ type domainState struct {
 	Groups  []string // sorted names
 }
 
+type adListState struct {
+	Comment string
+	Enabled bool
+	Groups  []string // sorted names
+}
+
+type clientState struct {
+	Comment string
+	Groups  []string // sorted names
+}
+
 // normalized is what Doppler syncs, in a form that compares across instances: groups by name,
-// domains by "type/kind domain" with group names instead of IDs, and config arrays as sorted
-// sets of their HostKey/CNAMEKey forms.
+// domains by "type/kind domain", adlists by "type|address" and clients by their lowercased
+// identifier, each with group names instead of IDs, and config arrays as sorted sets of their
+// HostKey/CNAMEKey forms.
 type normalized struct {
 	Groups  map[string]groupState
 	Domains map[string]domainState
+	AdLists map[string]adListState
+	Clients map[string]clientState
 	Hosts   []string
 	CNAMEs  []string
 }
 
+// instanceState is everything snapshotOf reads from one instance, as the API returns it.
+type instanceState struct {
+	groups        []pihole.Group
+	domains       []pihole.Domain
+	adLists       []pihole.AdList
+	clients       []pihole.ClientEntry
+	hosts, cnames []string
+}
+
 func snapshotOf(t *testing.T, c container) normalized {
 	t.Helper()
-	var n normalized
+	var s instanceState
 	withSession(t, c, func(cl *pihole.Client) {
-		groups, err := cl.Groups(t.Context())
+		var err error
+		s.groups, err = cl.Groups(t.Context())
 		must(t, err)
-		domains, err := cl.Domains(t.Context())
+		s.domains, err = cl.Domains(t.Context())
+		must(t, err)
+		s.adLists, err = cl.AdLists(t.Context())
+		must(t, err)
+		s.clients, err = cl.Clients(t.Context())
 		must(t, err)
 		hosts, err := cl.ConfigArray(t.Context(), pihole.PathDNSHosts)
 		must(t, err)
 		cnames, err := cl.ConfigArray(t.Context(), pihole.PathCNAMERecords)
 		must(t, err)
-		n = normalize(groups, domains, hosts.Values, cnames.Values)
+		s.hosts, s.cnames = hosts.Values, cnames.Values
 	})
-	return n
+	return normalize(s)
 }
 
-func normalize(groups []pihole.Group, domains []pihole.Domain, hosts, cnames []string) normalized {
+func normalize(s instanceState) normalized {
 	n := normalized{
-		Groups:  make(map[string]groupState, len(groups)),
-		Domains: make(map[string]domainState, len(domains)),
-		Hosts:   keySet(hosts, syncer.HostKey),
-		CNAMEs:  keySet(cnames, syncer.CNAMEKey),
+		Groups:  make(map[string]groupState, len(s.groups)),
+		Domains: make(map[string]domainState, len(s.domains)),
+		AdLists: make(map[string]adListState, len(s.adLists)),
+		Clients: make(map[string]clientState, len(s.clients)),
+		Hosts:   keySet(s.hosts, syncer.HostKey),
+		CNAMEs:  keySet(s.cnames, syncer.CNAMEKey),
 	}
-	names := make(map[int]string, len(groups))
-	for _, g := range groups {
+	names := make(map[int]string, len(s.groups))
+	for _, g := range s.groups {
 		names[g.ID] = g.Name
 		n.Groups[g.Name] = groupState{Comment: g.Comment, Enabled: g.Enabled}
 	}
-	for _, d := range domains {
-		member := make([]string, 0, len(d.Groups))
-		for _, id := range d.Groups {
-			name, ok := names[id]
-			if !ok {
-				name = fmt.Sprintf("<unknown group id %d>", id)
-			}
-			member = append(member, name)
-		}
-		slices.Sort(member)
+	for _, d := range s.domains {
 		key := fmt.Sprintf("%s/%s %s", d.Type, d.Kind, d.Domain)
-		n.Domains[key] = domainState{Comment: d.Comment, Enabled: d.Enabled, Groups: member}
+		n.Domains[key] = domainState{Comment: d.Comment, Enabled: d.Enabled, Groups: memberNames(names, d.Groups)}
+	}
+	for _, a := range s.adLists {
+		key := fmt.Sprintf("%s|%s", a.Type, a.Address)
+		n.AdLists[key] = adListState{Comment: a.Comment, Enabled: a.Enabled, Groups: memberNames(names, a.Groups)}
+	}
+	for _, c := range s.clients {
+		n.Clients[strings.ToLower(c.Client)] = clientState{Comment: c.Comment, Groups: memberNames(names, c.Groups)}
 	}
 	return n
+}
+
+// memberNames turns group IDs into their sorted names, naming an ID it does not know as such.
+func memberNames(names map[int]string, ids []int) []string {
+	member := make([]string, 0, len(ids))
+	for _, id := range ids {
+		name, ok := names[id]
+		if !ok {
+			name = fmt.Sprintf("<unknown group id %d>", id)
+		}
+		member = append(member, name)
+	}
+	slices.Sort(member)
+	return member
+}
+
+// rawClients lists c's client identifiers exactly as Pi-hole stores them, which the
+// case-insensitive snapshot does not show.
+func rawClients(t *testing.T, c container) []string {
+	t.Helper()
+	var ids []string
+	withSession(t, c, func(cl *pihole.Client) {
+		clients, err := cl.Clients(t.Context())
+		must(t, err)
+		for _, e := range clients {
+			ids = append(ids, e.Client)
+		}
+	})
+	return ids
 }
 
 func keySet(values []string, key func(string) string) []string {

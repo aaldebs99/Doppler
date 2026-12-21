@@ -264,14 +264,12 @@ func containerLogs(ctx context.Context, name string) (string, error) {
 	return string(out), nil
 }
 
-// waitConverged waits until R matches P (apart from its protected replica-only group legacy) and
-// RO matches P apart from its pinned dns.hosts.
+// waitConverged waits until R matches P and RO matches P apart from its pinned dns.hosts.
 func (e *env) waitConverged(t *testing.T) {
 	t.Helper()
 	eventually(t, serveTimeout, "the serve container converges R and RO", func() (bool, string) {
 		want := snapshotOf(t, e.p)
 		r, ro := snapshotOf(t, e.r), snapshotOf(t, e.ro)
-		delete(r.Groups, "legacy")
 		ro.Hosts = want.Hosts
 		return equalState(r, want) && equalState(ro, want), fmt.Sprintf("R %+v RO %+v want %+v", r, ro, want)
 	})

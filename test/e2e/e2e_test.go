@@ -26,8 +26,22 @@ const (
 	// FTL answers the write first and goes down about a second later, so without this pause the
 	// readiness checks could pass on the FTL that is about to restart.
 	restartGrace = 3 * time.Second
+	// gravityListPath is the blocklist file the gravity scenario writes into every container, and
+	// gravityDomain the one domain it lists.
+	gravityListPath = "/etc/pihole/doppler-e2e.list"
+	gravityDomain   = "gravity-e2e.example"
+	// blockedAnswer is how Pi-hole's default blocking mode (NULL) answers a blocked A query.
+	blockedAnswer = "0.0.0.0"
+	// blockedTimeout bounds the wait for a replica to block gravityDomain after its gravity run.
+	blockedTimeout = 60 * time.Second
 	// pinnedHost is RO's dns.hosts, pinned through FTLCONF_dns_hosts.
 	pinnedHost = "10.9.9.9 pinned.lan"
+	// blockList is the adlist P and R both have, with different comments.
+	blockList = "https://lists.example/block.txt"
+	// replicaMAC is R's copy of P's client AA:BB:CC:DD:EE:01: the same MAC in lower case, which
+	// Pi-hole stores as given and a sync must not rewrite.
+	replicaMAC = "aa:bb:cc:dd:ee:01"
+	macComment = "kids laptop"
 )
 
 // env is the shared cast: P the primary, R a replica with stale and extra entries, RO a replica
@@ -70,6 +84,7 @@ func runScenarios(t *testing.T, image string) {
 		{"container_serve", containerServe},
 		{"cname_restart_mode", cnameRestartMode},
 		{"cname_defer_mode", cnameDeferMode},
+		{"gravity_on_change", gravityOnChange},
 		{"no_leaked_sessions", noLeakedSessions},
 		{"empty_primary_guard", emptyPrimaryGuard},
 	} {
@@ -89,30 +104,41 @@ func seedPrimary(t *testing.T, p container) {
 			pihole.DomainInput{Domain: `(\.|^)good\.lan$`, Type: pihole.ListAllow, Kind: pihole.MatchRegex, Enabled: true},
 			pihole.DomainInput{Domain: `(\.|^)ads/x\.com$`, Type: pihole.ListDeny, Kind: pihole.MatchRegex, Enabled: true, Groups: []int{ids["iot"]}},
 		)
+		addAdLists(t, cl,
+			pihole.AdListInput{Address: blockList, Type: pihole.AdListBlock, Comment: "kids blocklist", Groups: []int{ids["kids"]}, Enabled: true},
+			pihole.AdListInput{Address: "https://lists.example/allow.txt?raw=1", Type: pihole.AdListAllow, Comment: "seeded disabled"},
+		)
+		addClients(t, cl,
+			pihole.ClientInput{Client: "10.0.0.50", Comment: "kids tablet", Groups: []int{ids["kids"]}},
+			pihole.ClientInput{Client: "10.0.1.0/24", Comment: "iot subnet", Groups: []int{ids["iot"]}},
+			pihole.ClientInput{Client: "AA:BB:CC:DD:EE:01", Comment: macComment, Groups: []int{ids["kids"]}},
+		)
 		addConfig(t, cl, pihole.PathDNSHosts, "10.0.0.5 nas.lan", "10.0.0.6 printer.lan")
 		addConfig(t, cl, pihole.PathCNAMERecords, "files.lan,nas.lan")
 	})
 }
 
-// seedReplica gives R what a sync must fix (a changed comment, a stale domain, a stale host)
-// and what it must keep (a replica-only group an adlist still uses), plus P's CNAME, so that
-// the first run has no CNAME change.
+// seedReplica gives R what a sync must fix (changed comments, a stale domain, adlist, client and
+// host, and a replica-only group only that adlist uses), what it must leave alone (P's MAC client
+// in lower case), and P's CNAME, so that the first run has no CNAME change.
 func seedReplica(t *testing.T, r container) {
-	var legacy int
 	withSession(t, r, func(cl *pihole.Client) {
-		addGroups(t, cl, "legacy")
-		legacy = groupIDs(t, cl)["legacy"]
+		addGroups(t, cl, "legacy", "kids")
+		ids := groupIDs(t, cl)
 		addDomains(t, cl,
 			pihole.DomainInput{Domain: "example.com", Type: pihole.ListAllow, Kind: pihole.MatchExact, Comment: "replica copy", Enabled: true},
 			pihole.DomainInput{Domain: "stale.example", Type: pihole.ListDeny, Kind: pihole.MatchExact, Enabled: true},
 		)
+		addAdLists(t, cl,
+			pihole.AdListInput{Address: blockList, Type: pihole.AdListBlock, Comment: "replica copy", Groups: []int{ids["kids"]}, Enabled: true},
+			pihole.AdListInput{Address: "https://lists.invalid/legacy.txt", Type: pihole.AdListBlock, Comment: "replica-only adlist", Groups: []int{ids["legacy"]}, Enabled: true},
+		)
+		addClients(t, cl,
+			pihole.ClientInput{Client: replicaMAC, Comment: macComment, Groups: []int{ids["kids"]}},
+			pihole.ClientInput{Client: "10.0.0.99", Comment: "replica-only client"},
+		)
 		addConfig(t, cl, pihole.PathDNSHosts, "10.0.0.99 old.lan")
 		addConfig(t, cl, pihole.PathCNAMERecords, "files.lan,nas.lan")
-	})
-	sid := rawLogin(t, r)
-	defer rawLogout(t, r, sid)
-	rawPost(t, r, sid, "/lists?type=block", map[string]any{
-		"address": "https://lists.invalid/legacy.txt", "comment": "replica-only adlist", "groups": []int{legacy}, "enabled": true,
 	})
 }
 
@@ -321,19 +347,30 @@ func convergesWithoutRestart(t *testing.T, e *env) {
 	requireOK(t, out.rep)
 	r, ro := replica(t, out.rep, e.r), replica(t, out.rep, e.ro)
 
+	// Every kind syncs and prune is on, so the replica-only adlist goes, and with it the group
+	// legacy, which nothing on R uses any more.
 	want := snapshotOf(t, e.p)
-	got := snapshotOf(t, e.r)
-	if _, ok := got.Groups["legacy"]; !ok {
-		t.Error("the replica-only group legacy, still used by an adlist, was pruned")
+	equal(t, "R after the run", snapshotOf(t, e.r), want)
+	if len(r.Kept) != 0 {
+		t.Errorf("R kept groups %+v, want none", r.Kept)
 	}
-	delete(got.Groups, "legacy")
-	equal(t, "R after the run (without legacy)", got, want)
-	equal(t, "R kept groups", r.Kept, []syncer.KeptGroup{{Name: "legacy", AdLists: 1}})
 	equal(t, "R write counts", r.Counts, map[syncer.Kind]syncer.Counts{
-		syncer.KindGroups:  {Added: 2},
+		syncer.KindGroups:  {Added: 1, Deleted: 1},
 		syncer.KindDomains: {Added: 3, Updated: 1, Deleted: 1},
 		syncer.KindHosts:   {Added: 2, Deleted: 1},
+		syncer.KindAdLists: {Added: 1, Updated: 1, Deleted: 1},
+		syncer.KindClients: {Added: 2, Deleted: 1},
 	})
+	if got := rawClients(t, e.r); !slices.Contains(got, replicaMAC) {
+		t.Errorf("R clients %q lack %s as seeded: the MAC that differs only in case was rewritten", got, replicaMAC)
+	}
+	// gravity defaults to never: the adlist changes wait for the replica's next gravity run.
+	if r.GravityRan || ro.GravityRan {
+		t.Errorf("GravityRan R=%v RO=%v under gravity: never, want false", r.GravityRan, ro.GravityRan)
+	}
+	if !slices.ContainsFunc(r.Warnings, func(w string) bool { return strings.Contains(w, "next gravity run") }) {
+		t.Errorf("R warnings = %q, want one about the next gravity run", r.Warnings)
+	}
 	e.noRestarts(t, out, e.p, e.r)
 	digUntil(t, e.r, "nas.lan", "A", "10.0.0.5")
 
@@ -426,6 +463,55 @@ func cnameDeferMode(t *testing.T, e *env) {
 	if got := snapshotOf(t, e.r).CNAMEs; !slices.Contains(got, "docs.lan,nas.lan") {
 		t.Errorf("R CNAMEs = %q, want docs.lan,nas.lan saved", got)
 	}
+}
+
+// gravityOnChange adds a blocklist that a file in every container backs, and syncs it with
+// gravity: onChange. Each replica rebuilds gravity once, without an FTL restart, and blocks the
+// list's domain; the primary, whose gravity Doppler never runs, does not. A run with no adlist
+// change rebuilds nothing.
+func gravityOnChange(t *testing.T, e *env) {
+	for _, c := range e.all() {
+		writeFile(t, c, gravityListPath, gravityDomain)
+	}
+	withSession(t, e.p, func(cl *pihole.Client) {
+		addAdLists(t, cl, pihole.AdListInput{
+			Address: "file://" + gravityListPath, Type: pihole.AdListBlock, Comment: "added for gravity",
+			Groups: []int{groupIDs(t, cl)["Default"]}, Enabled: true,
+		})
+	})
+	onChange := func(c *config.Config) { c.Sync.AdLists.Gravity = config.GravityOnChange }
+
+	out := e.syncOnce(t, onChange)
+	requireOK(t, out.rep)
+	for _, c := range []container{e.r, e.ro} {
+		r := replica(t, out.rep, c)
+		equal(t, c.Name+" write counts", r.Counts, map[syncer.Kind]syncer.Counts{syncer.KindAdLists: {Added: 1}})
+		if !r.GravityRan {
+			t.Errorf("%s did not run gravity after its adlist change", c.Name)
+		}
+	}
+	e.noRestarts(t, out, e.all()...)
+	for _, c := range []container{e.r, e.ro} {
+		eventually(t, blockedTimeout, fmt.Sprintf("dig %s A on %s = %s", gravityDomain, c.Name, blockedAnswer), func() (bool, string) {
+			got := dig(t, c, gravityDomain, "A")
+			return got == blockedAnswer, fmt.Sprintf("%q", got)
+		})
+	}
+	if got := dig(t, e.p, gravityDomain, "A"); got == blockedAnswer {
+		t.Errorf("P blocks %s, but Doppler never runs gravity on the primary", gravityDomain)
+	}
+
+	again := e.syncOnce(t, onChange)
+	requireOK(t, again.rep)
+	if n := again.rep.Writes(); n != 0 {
+		t.Errorf("the run after gravity made %d writes, want 0: %+v", n, again.rep.Replicas)
+	}
+	for _, r := range again.rep.Replicas {
+		if r.GravityRan {
+			t.Errorf("%s ran gravity with no adlist change", r.URL)
+		}
+	}
+	e.noRestarts(t, again, e.all()...)
 }
 
 func noLeakedSessions(t *testing.T, e *env) {

@@ -11,10 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,66 +299,13 @@ func waitDNS(t *testing.T, c container, timeout time.Duration) {
 	})
 }
 
-// apiCall sends one raw API request (path after /api) and decodes a JSON answer into out.
-func apiCall(ctx context.Context, c container, method, sid, path string, body, out any) error {
-	var rdr io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		rdr = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.URL+"/api"+path, rdr)
-	if err != nil {
-		return err
-	}
-	if sid != "" {
-		req.Header.Set("X-FTL-SID", sid)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%s %s on %s: status %d: %s", method, path, c.Name, resp.StatusCode, data)
-	}
-	if out == nil || len(data) == 0 {
-		return nil
-	}
-	return json.Unmarshal(data, out)
-}
-
-// rawLogin opens a session for raw requests. The caller must defer rawLogout.
-func rawLogin(t *testing.T, c container) string {
+// writeFile writes content and a newline to path inside the container, readable by every user
+// (Pi-hole's gravity runs as the pihole user). Content and path travel as arguments, not as shell
+// text.
+func writeFile(t *testing.T, c container, path, content string) {
 	t.Helper()
-	var resp struct {
-		Session struct {
-			SID string `json:"sid"`
-		} `json:"session"`
-	}
-	if err := apiCall(t.Context(), c, http.MethodPost, "", "/auth", map[string]string{"password": c.Password}, &resp); err != nil {
-		t.Fatal(err)
-	}
-	return resp.Session.SID
-}
-
-func rawLogout(t *testing.T, c container, sid string) {
-	t.Helper()
-	if err := apiCall(cleanupCtx(t), c, http.MethodDelete, sid, "/auth", nil, nil); err != nil {
-		t.Errorf("harness logout: %v", err)
-	}
-}
-
-// rawPost seeds what the client has no method for, such as an adlist (POST /api/lists).
-func rawPost(t *testing.T, c container, sid, path string, body any) {
-	t.Helper()
-	if err := apiCall(t.Context(), c, http.MethodPost, sid, path, body, nil); err != nil {
+	const script = `printf '%s\n' "$1" > "$2" && chmod 644 "$2"`
+	if _, err := docker(t.Context(), nil, "exec", c.Name, "sh", "-c", script, "sh", content, path); err != nil {
 		t.Fatal(err)
 	}
 }
