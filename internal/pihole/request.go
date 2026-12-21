@@ -36,7 +36,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			if err := sleep(ctx, c.backoff(attempt-1)); err != nil {
-				return fmt.Errorf("pihole: %s %s: %w", method, target.EscapedPath(), err)
+				return fmt.Errorf("pihole: %s %s: %w", method, shownPath(target), err)
 			}
 		}
 		last = c.attempt(ctx, method, target, payload, out)
@@ -47,9 +47,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			return last
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("pihole: %s %s: retry abandoned: %w: %w", method, target.EscapedPath(), ctx.Err(), last)
+			return fmt.Errorf("pihole: %s %s: retry abandoned: %w: %w", method, shownPath(target), ctx.Err(), last)
 		}
-		c.log.Debug("retrying pihole request", "method", method, "path", target.EscapedPath(), "attempt", attempt+1)
+		c.log.Debug("retrying pihole request", "method", method, "path", shownPath(target), "attempt", attempt+1)
 	}
 }
 
@@ -79,13 +79,13 @@ func (c *Client) attempt(ctx context.Context, method string, target *url.URL, pa
 func decodeJSONBody(method string, target *url.URL, body io.Reader, out any) error {
 	data, err := io.ReadAll(io.LimitReader(body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
+		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, shownPath(target), errTransient, err)
 	}
 	if out == nil || len(data) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("pihole: %s %s: decode response: %w", method, target.EscapedPath(), err)
+		return fmt.Errorf("pihole: %s %s: decode response: %w", method, shownPath(target), err)
 	}
 	return nil
 }
@@ -114,27 +114,27 @@ func (c *Client) exchange(ctx context.Context, timeout time.Duration, method str
 		req.Header.Set("X-FTL-SID", sid)
 	}
 	// Only method and path are logged: /api/auth bodies carry the password.
-	c.log.Debug("pihole request", "method", method, "path", target.EscapedPath())
+	c.log.Debug("pihole request", "method", method, "path", shownPath(target))
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("pihole: %s %s: %w", method, target.EscapedPath(), err)
+		return fmt.Errorf("pihole: %s %s: %w", method, shownPath(target), shownTransportError(err, target))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		err := onOK(resp.Body)
-		c.log.Debug("pihole response", "method", method, "path", target.EscapedPath(), "status", resp.StatusCode)
+		c.log.Debug("pihole response", "method", method, "path", shownPath(target), "status", resp.StatusCode)
 		return err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
+		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, shownPath(target), errTransient, err)
 	}
-	c.log.Debug("pihole response", "method", method, "path", target.EscapedPath(), "status", resp.StatusCode)
+	c.log.Debug("pihole response", "method", method, "path", shownPath(target), "status", resp.StatusCode)
 	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
-		return redirectError(method, target.EscapedPath(), resp)
+		return redirectError(method, shownPath(target), resp)
 	}
-	return decodeAPIError(method, target.EscapedPath(), resp.StatusCode, data)
+	return decodeAPIError(method, shownPath(target), resp.StatusCode, data)
 }
 
 func decodeAPIError(method, path string, status int, data []byte) *APIError {

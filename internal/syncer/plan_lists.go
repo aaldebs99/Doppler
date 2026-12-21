@@ -52,7 +52,9 @@ var (
 
 func domainName(d DomainItem) string { return fmt.Sprintf("%s/%s %s", d.Type, d.Kind, d.Domain) }
 
-func adListName(a AdListItem) string { return string(a.Type) + " " + a.Address }
+// adListName names an adlist by its type and redacted address: user info or a query string in the
+// address may carry a token. The exact address is what the planner compares and Pi-hole gets.
+func adListName(a AdListItem) string { return string(a.Type) + " " + pihole.RedactAddress(a.Address) }
 
 func clientName(c ClientItem) string { return c.Client }
 

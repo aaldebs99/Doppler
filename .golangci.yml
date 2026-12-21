@@ -91,6 +91,13 @@ linters:
         linters:
           - gosec
         text: "G302"
+      # The adlist redaction tests name an adlist whose address holds made-up user info and a query
+      # token, to prove that neither ever shows in an error, a log line or the report. gosec reads
+      # any URL with user info as a hardcoded password, so G101 is waived for those two files only.
+      - path: ^internal/(pihole/redact|syncer/apply)_test\.go$
+        linters:
+          - gosec
+        text: "G101"
 
 issues:
   # Report every finding, not the first 50 per linter / 3 identical ones.

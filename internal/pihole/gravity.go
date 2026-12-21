@@ -41,10 +41,10 @@ func (c *Client) RunGravity(ctx context.Context) error {
 	return c.exchange(ctx, GravityTimeout, method, target, nil, func(body io.Reader) error {
 		line, err := scanGravity(body)
 		if err != nil {
-			return fmt.Errorf("pihole: %s %s: read gravity output: %w", method, target.EscapedPath(), err)
+			return fmt.Errorf("pihole: %s %s: read gravity output: %w", method, shownPath(target), err)
 		}
 		if line != "" {
-			return &APIError{Method: method, Path: target.EscapedPath(), Status: http.StatusOK, Key: gravityFailedKey, Message: line}
+			return &APIError{Method: method, Path: shownPath(target), Status: http.StatusOK, Key: gravityFailedKey, Message: line}
 		}
 		return nil
 	})

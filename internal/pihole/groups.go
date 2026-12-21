@@ -79,7 +79,7 @@ func (c *Client) write(ctx context.Context, method, path string, query url.Value
 	target, err := c.buildURL(path, query)
 	escaped := path
 	if err == nil {
-		escaped = target.EscapedPath()
+		escaped = shownPath(target)
 	}
 	return &APIError{Method: method, Path: escaped, Status: http.StatusCreated, Message: res.Processed.Errors[0].Error}
 }

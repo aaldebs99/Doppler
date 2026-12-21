@@ -1,7 +1,9 @@
 package syncer_test
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aaldebs99/doppler/internal/config"
@@ -325,6 +327,60 @@ func TestRun_MissingReplicaGroupFailsDomainWrite(t *testing.T) {
 			wantStrings(t, "errors", got.Errors, []string{tt.want + ` on ` + replicaURL + `: group "kids" does not exist on the replica`})
 			// The failed write stops the replica: the host is never written.
 			wantStrings(t, "writes", r.writes(), []string{"AddGroup kids"})
+		})
+	}
+}
+
+// An adlist address can carry a token in its user info or query string, so warnings, errors, log
+// lines and dry-run lines name it redacted. Pi-hole still gets the exact address.
+func TestRun_AdListAddressRedacted(t *testing.T) {
+	const (
+		privateList = "https://user:token@lists.example/a.txt?key=s3cret"
+		shown       = "block https://***@lists.example/a.txt?…"
+	)
+	// The primary's adlist names a group ID it has no group for, so planning warns about it too.
+	privatePair := func() (primary, replica syncer.Snapshot) {
+		primary, replica = onlyDefault(), onlyDefault()
+		primary.AdLists = []pihole.AdList{adlist(blockList, privateList, 0, 7)}
+		return primary, replica
+	}
+	unknownGroup := "primary adlist " + shown + " references unknown group id 7"
+	for _, tt := range []struct {
+		name    string
+		dryRun  bool
+		fail    error
+		errors  []string
+		logLine string
+	}{
+		{"dry run", true, nil, nil, `msg="planned write" replica=` + replicaURL + ` planned=true kind=adlists op=add item="` + shown + `"`},
+		{"failed write", false, errBoom, []string{"adlists add " + shown + " on " + replicaURL + ": boom"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, r, fl := pair(privatePair())
+			r.fail("AddAdList block "+privateList, tt.fail)
+			c := testConfig(replicaURL)
+			c.DryRun = tt.dryRun
+			rep, logs := runOnce(t, c, fl)
+			got := only(t, rep)
+			// The failed write's outcome is unknown, so the never warning, which counts writes that
+			// went through, says nothing.
+			wantStrings(t, "warnings", got.Warnings, []string{unknownGroup})
+			wantStrings(t, "errors", got.Errors, tt.errors)
+			if tt.logLine != "" && !strings.Contains(logs, tt.logLine) {
+				t.Errorf("no log line %q:\n%s", tt.logLine, logs)
+			}
+			report, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{"token", "s3cret"} {
+				if strings.Contains(logs, secret) || strings.Contains(string(report), secret) {
+					t.Errorf("logs or report hold %q:\n%s\n%s", secret, logs, report)
+				}
+			}
+			if !tt.dryRun {
+				wantStrings(t, "writes", r.writes(), []string{"AddAdList block " + privateList})
+			}
 		})
 	}
 }
