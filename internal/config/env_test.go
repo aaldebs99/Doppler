@@ -13,6 +13,8 @@ func TestEnvName(t *testing.T) {
 		{[]string{"prune", "allowEmptyPrimary"}, "DOPPLER_PRUNE_ALLOW_EMPTY_PRIMARY"},
 		{[]string{"primary", "passwordFile"}, "DOPPLER_PRIMARY_PASSWORD_FILE"},
 		{[]string{"replicas", "1", "passwordFile"}, "DOPPLER_REPLICAS_1_PASSWORD_FILE"},
+		{[]string{"sync", "adlists", "gravity"}, "DOPPLER_SYNC_ADLISTS_GRAVITY"},
+		{[]string{"sync", "clients"}, "DOPPLER_SYNC_CLIENTS"},
 		{[]string{"dryRun"}, "DOPPLER_DRY_RUN"},
 		{[]string{"httpServer"}, "DOPPLER_HTTP_SERVER"},
 		{[]string{"HTTPServer"}, "DOPPLER_HTTP_SERVER"},

@@ -102,6 +102,11 @@ func (c Config) validateEnums() []error {
 	default:
 		errs = append(errs, fmt.Errorf("sync.cnames.onChange: %q is not restart or defer", c.Sync.CNAMEs.OnChange))
 	}
+	switch c.Sync.AdLists.Gravity {
+	case GravityNever, GravityOnChange:
+	default:
+		errs = append(errs, errors.New("sync.adlists.gravity: must be never or onChange"))
+	}
 	switch c.Log.Level {
 	case LogLevelDebug, LogLevelInfo, LogLevelWarn, LogLevelError:
 	default:

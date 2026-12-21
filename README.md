@@ -10,7 +10,7 @@ Doppler syncs allow and deny domains (exact and regex, with their comment, enabl
 
 ## Quick start
 
-Write a configuration file (start from [`examples/doppler.yaml`](examples/doppler.yaml)), then run the container:
+Write a configuration file (start from [`config/doppler.example.yaml`](config/doppler.example.yaml)), then run the container:
 
 ```sh
 docker run -d --name doppler -p 8080:8080 \
@@ -53,34 +53,7 @@ If `dns.hosts` or `dns.cnameRecords` is pinned on a replica through an `FTLCONF_
 
 Configuration is one YAML file plus environment overrides, applied in this order: built-in defaults, the file, `DOPPLER_*` variables, then the `*File` secrets. Unknown keys in the file and unknown `DOPPLER_*` variables are errors. The variable name is `DOPPLER_` plus the key path in upper snake case; replicas are numbered, so `replicas[1].url` is `DOPPLER_REPLICAS_1_URL`. Booleans accept the usual `true` and `false`, durations are Go durations such as `10s` or `1h`. `DOPPLER_CONFIG` names the file. The variables Kubernetes service links create for any Service whose name starts with `doppler` (such as `DOPPLER_SERVICE_HOST`, `DOPPLER_PORT_8080_TCP_ADDR` or, for a Service `doppler-health`, `DOPPLER_HEALTH_SERVICE_HOST` and `DOPPLER_HEALTH_PORT`) are ignored, unless the name is also a real key, which always wins.
 
-| YAML path                  | Environment variable                | Default   | Description                                                                           |
-| -------------------------- | ----------------------------------- | --------- | ------------------------------------------------------------------------------------- |
-| `primary.url`              | `DOPPLER_PRIMARY_URL`               | none      | Required. Absolute http(s) URL of the primary, without a username or password.        |
-| `primary.password`         | `DOPPLER_PRIMARY_PASSWORD`          | empty     | Password or application password. Empty means no authentication.                      |
-| `primary.passwordFile`     | `DOPPLER_PRIMARY_PASSWORD_FILE`     | empty     | File holding the password. Exclusive with `primary.password`.                         |
-| `replicas[N].url`          | `DOPPLER_REPLICAS_N_URL`            | none      | Required, at least one replica. Must differ from the primary and from other replicas. |
-| `replicas[N].password`     | `DOPPLER_REPLICAS_N_PASSWORD`       | empty     | Password for replica N.                                                               |
-| `replicas[N].passwordFile` | `DOPPLER_REPLICAS_N_PASSWORD_FILE`  | empty     | File holding the password for replica N. Exclusive with `password`.                   |
-| `schedule.interval`        | `DOPPLER_SCHEDULE_INTERVAL`         | unset     | Run every interval, at least `1s`. `serve` needs this or `cron`, not both.            |
-| `schedule.cron`            | `DOPPLER_SCHEDULE_CRON`             | unset     | Run on a cron expression, evaluated in the process time zone (`TZ`).                  |
-| `sync.domains`             | `DOPPLER_SYNC_DOMAINS`              | `true`    | Sync allow and deny domains.                                                          |
-| `sync.groups`              | `DOPPLER_SYNC_GROUPS`               | `true`    | Sync groups.                                                                          |
-| `sync.dnsHosts`            | `DOPPLER_SYNC_DNS_HOSTS`            | `true`    | Sync local DNS host records.                                                          |
-| `sync.cnames.enabled`      | `DOPPLER_SYNC_CNAMES_ENABLED`       | `true`    | Sync CNAME records.                                                                   |
-| `sync.cnames.onChange`     | `DOPPLER_SYNC_CNAMES_ON_CHANGE`     | `restart` | `restart` or `defer`; see the no-restart section.                                     |
-| `prune.enabled`            | `DOPPLER_PRUNE_ENABLED`             | `true`    | Delete replica entries that the primary does not have.                                |
-| `prune.allowEmptyPrimary`  | `DOPPLER_PRUNE_ALLOW_EMPTY_PRIMARY` | `false`   | Allow pruning a kind down to nothing when the primary has none of it.                 |
-| `dryRun`                   | `DOPPLER_DRY_RUN`                   | `false`   | Log planned operations and write nothing.                                             |
-| `http.timeout`             | `DOPPLER_HTTP_TIMEOUT`              | `10s`     | Per-request timeout, greater than 0.                                                  |
-| `http.retries`             | `DOPPLER_HTTP_RETRIES`              | `3`       | Retries after a failed request, with exponential backoff; 0 or more.                  |
-| `http.tlsSkipVerify`       | `DOPPLER_HTTP_TLS_SKIP_VERIFY`      | `false`   | Skip TLS certificate verification, for self-signed Pi-holes.                          |
-| `log.level`                | `DOPPLER_LOG_LEVEL`                 | `info`    | `debug`, `info`, `warn` or `error`.                                                   |
-| `log.format`               | `DOPPLER_LOG_FORMAT`                | `text`    | `text` or `json`.                                                                     |
-| `webhooks.success`         | `DOPPLER_WEBHOOKS_SUCCESS`          | empty     | URL to POST the run report to after a successful run.                                 |
-| `webhooks.successFile`     | `DOPPLER_WEBHOOKS_SUCCESS_FILE`     | empty     | File holding the success URL. Exclusive with `webhooks.success`.                      |
-| `webhooks.failure`         | `DOPPLER_WEBHOOKS_FAILURE`          | empty     | URL to POST the run report to after a failed run.                                     |
-| `webhooks.failureFile`     | `DOPPLER_WEBHOOKS_FAILURE_FILE`     | empty     | File holding the failure URL. Exclusive with `webhooks.failure`.                      |
-| `health.listen`            | `DOPPLER_HEALTH_LISTEN`             | `:8080`   | Address of the health endpoint in `serve` mode.                                       |
+[`config/doppler.example.yaml`](config/doppler.example.yaml) is the complete reference: every key, with its environment variable and default, documented where you set it. A test keeps it in step with the code, so a key cannot exist without being documented there.
 
 ### Secrets
 

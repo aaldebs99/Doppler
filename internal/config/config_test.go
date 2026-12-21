@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,9 @@ func TestDefault(t *testing.T) {
 	}
 	if d.Sync.CNAMEs.OnChange != OnChangeRestart {
 		t.Errorf("onChange = %q", d.Sync.CNAMEs.OnChange)
+	}
+	if d.Sync.AdLists != (AdListSync{Enabled: true, Gravity: GravityNever}) || !d.Sync.Clients {
+		t.Errorf("adlist/client defaults: %+v", d.Sync)
 	}
 	if !d.Prune.Enabled || d.Prune.AllowEmptyPrimary {
 		t.Errorf("prune defaults: %+v", d.Prune)
@@ -433,21 +438,68 @@ func TestResolvePath(t *testing.T) {
 	}
 }
 
+const examplePath = "../../config/doppler.example.yaml"
+
 func TestExampleConfigLoads(t *testing.T) {
+	cfg := loadExample(t)
+	if err := cfg.ValidateServe(); err != nil {
+		t.Fatalf("ValidateServe: %v", err)
+	}
+	if cfg.Primary.Password.Reveal() != "primary-secret" || len(cfg.Replicas) == 0 {
+		t.Errorf("example did not resolve its secrets: %+v", cfg)
+	}
+}
+
+func loadExample(t *testing.T) Config {
+	t.Helper()
 	primary := writeFile(t, "primary", "primary-secret\n")
 	replica := writeFile(t, "replica", "replica-secret\n")
 	env := []string{
 		"DOPPLER_PRIMARY_PASSWORD_FILE=" + primary,
 		"DOPPLER_REPLICAS_0_PASSWORD_FILE=" + replica,
 	}
-	cfg, err := Load("../../examples/doppler.yaml", env)
+	cfg, err := Load(examplePath, env)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if err := cfg.ValidateServe(); err != nil {
-		t.Fatalf("ValidateServe: %v", err)
+	return cfg
+}
+
+// Every key the example sets, except the instances and the schedule (which have no default), is
+// its default, so the example never advertises a value Doppler does not use.
+func TestExampleDocumentsDefaults(t *testing.T) {
+	cfg := loadExample(t)
+	want := Default()
+	cfg.Primary, cfg.Replicas, cfg.Schedule = want.Primary, want.Replicas, want.Schedule
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("example differs from Default():\n got %+v\nwant %+v", cfg, want)
 	}
-	if cfg.Primary.Password.Reveal() != "primary-secret" || len(cfg.Replicas) == 0 {
-		t.Errorf("example did not resolve its secrets: %+v", cfg)
+}
+
+// Every settable key needs a "# Var: <ENV>" line and its YAML key (live or commented) in the
+// example. A new config field without documentation fails here.
+func TestExampleDocumentsEveryKey(t *testing.T) {
+	raw, err := os.ReadFile(examplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	table := map[string]leaf{}
+	leaves(reflect.TypeFor[Config](), nil, nil, table)
+	instance := map[string]leaf{}
+	leaves(reflect.TypeFor[Instance](), nil, nil, instance)
+	for env, l := range instance {
+		table[strings.Replace(env, envPrefix, envPrefix+"REPLICAS_<N>_", 1)] = leaf{"replicas[N]." + l.yamlPath, l.index}
+	}
+	for env, l := range table {
+		key := l.yamlPath[strings.LastIndexAny(l.yamlPath, ".")+1:]
+		varLine := regexp.MustCompile(`(?m)^\s*# Var: ` + regexp.QuoteMeta(env) + `( \(.*)?$`)
+		keyLine := regexp.MustCompile(`(?m)^\s*(- )?(# )?` + regexp.QuoteMeta(key) + `:`)
+		if !varLine.MatchString(text) {
+			t.Errorf("%s: no \"# Var: %s\" line in the example", l.yamlPath, env)
+		}
+		if !keyLine.MatchString(text) {
+			t.Errorf("%s: no \"%s:\" line (live or commented) in the example", l.yamlPath, key)
+		}
 	}
 }

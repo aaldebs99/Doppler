@@ -1,0 +1,143 @@
+# Copy this file to /etc/doppler/doppler.yaml, or pass it with --config or set DOPPLER_CONFIG to
+# its path. In Kubernetes, mount it from a ConfigMap and keep the passwords in a Secret, read
+# through passwordFile (or supplied as environment variables). Every key is shown below with
+# its default, except the ones that have no sensible default (the instances and the schedule).
+#
+# Each option lists its environment variable first. The name is DOPPLER_ plus the key path in
+# UPPER_SNAKE_CASE, splitting camelCase words: sync.cnames.onChange is
+# DOPPLER_SYNC_CNAMES_ON_CHANGE. Replicas are numbered from 0: replicas[0].url is
+# DOPPLER_REPLICAS_0_URL, and <N> below stands for that number.
+#
+# Environment variables override the file. Unknown keys in the file and unknown DOPPLER_*
+# variables prevent startup. There is no ${VAR} expansion in this file: give secrets through
+# a *File key or the environment. A secret file that is empty is an error, and a password given
+# through the environment wins over the file's passwordFile.
+
+# The Pi-hole that is the source of truth. It only needs the v6 API.
+primary:
+  # Var: DOPPLER_PRIMARY_URL
+  # Required. An absolute http(s) URL, with no username or password in it. Doppler does not follow
+  # redirects, so give the URL the Pi-hole answers on directly.
+  url: http://pihole-0.pihole.pihole.svc
+  # Var: DOPPLER_PRIMARY_PASSWORD
+  # Inline password (default: empty, meaning no authentication). Prefer passwordFile.
+  # password: ""
+  # Var: DOPPLER_PRIMARY_PASSWORD_FILE
+  # File holding the password; a trailing newline is trimmed, and an empty file is an error.
+  # Mutually exclusive with password (unless the environment sets one of them, which then wins).
+  passwordFile: /run/secrets/doppler/primary-password
+
+# The Pi-holes that are kept in step with the primary. At least one is required, and none may
+# equal the primary or each other. Replicas need FTL v6.3 or newer. Every replica takes the
+# three keys below; for the replica at position <N> they are set from DOPPLER_REPLICAS_<N>_*.
+replicas:
+  # Var: DOPPLER_REPLICAS_<N>_URL
+  # Required. Same rules as primary.url.
+  - url: http://pihole-1.pihole.pihole.svc
+    # Var: DOPPLER_REPLICAS_<N>_PASSWORD
+    # Inline password (default: empty, meaning no authentication). Prefer passwordFile.
+    # password: ""
+    # Var: DOPPLER_REPLICAS_<N>_PASSWORD_FILE
+    # File holding the password. Same rules as primary.passwordFile.
+    passwordFile: /run/secrets/doppler/replica-password
+
+# How `doppler serve` repeats runs. Set exactly one of interval and cron (serve requires one;
+# `doppler run` ignores both). Default: both unset.
+schedule:
+  # Var: DOPPLER_SCHEDULE_INTERVAL
+  # A Go duration of at least 1s, such as 30s, 10m or 1h.
+  interval: 10m
+  # Var: DOPPLER_SCHEDULE_CRON
+  # A cron expression, evaluated in the process time zone (set TZ to change it).
+  # cron: "*/10 * * * *"
+
+# What to sync. Every kind is on by default.
+sync:
+  # Var: DOPPLER_SYNC_DOMAINS
+  # Allow and deny lists, exact and regex, with comment, enabled flag and group membership.
+  domains: true
+  # Var: DOPPLER_SYNC_GROUPS
+  # Groups, matched by name. When off, domains, adlists and clients still sync, and group
+  # memberships that name a group the replica lacks are dropped rather than created.
+  groups: true
+  # Var: DOPPLER_SYNC_DNS_HOSTS
+  # Local DNS host records (dns.hosts).
+  dnsHosts: true
+  # Var: DOPPLER_SYNC_CLIENTS
+  # Clients (IP, CIDR, MAC, host name or interface), with comment and group membership. They are
+  # what ties a device to a group, so group-scoped rules do nothing on a replica without them.
+  clients: true
+  cnames:
+    # Var: DOPPLER_SYNC_CNAMES_ENABLED
+    # Local CNAME records (dns.cnameRecords).
+    enabled: true
+    # Var: DOPPLER_SYNC_CNAMES_ON_CHANGE
+    # FTL only picks up CNAME changes on restart. restart: restart FTL once on a replica whose
+    # CNAMEs changed. defer: never restart; log "N CNAME changes pending FTL restart".
+    onChange: restart
+  adlists:
+    # Var: DOPPLER_SYNC_ADLISTS_ENABLED
+    # Adlists (allow and block), with comment, enabled flag and group membership. Writing an
+    # adlist makes the replica reload gravity data but never restarts FTL.
+    enabled: true
+    # Var: DOPPLER_SYNC_ADLISTS_GRAVITY
+    # When a replica rebuilds gravity after its adlists changed. never: a new list takes effect
+    # at the replica's next gravity run (its own schedule or `pihole -g`). onChange: run gravity
+    # once on each replica whose adlists changed, one replica at a time. That is heavy, can take
+    # minutes, and does not restart FTL. Nothing runs during a dry run.
+    gravity: never
+
+# Delete replica entries that the primary does not have.
+prune:
+  # Var: DOPPLER_PRUNE_ENABLED
+  # Turn pruning on or off. When off, replicas only gain and change entries.
+  enabled: true
+  # Var: DOPPLER_PRUNE_ALLOW_EMPTY_PRIMARY
+  # When the primary has none of a kind but a replica has some, pruning that kind is refused and
+  # the run fails. Set true only to empty the replica deliberately.
+  allowEmptyPrimary: false
+
+# Var: DOPPLER_DRY_RUN
+# Log the planned writes and make none. A tripped empty-primary guard still fails the run.
+dryRun: false
+
+# How Doppler talks to the Pi-hole APIs.
+http:
+  # Var: DOPPLER_HTTP_TIMEOUT
+  # Per-request timeout, a Go duration greater than 0.
+  timeout: 10s
+  # Var: DOPPLER_HTTP_RETRIES
+  # Retries after a failed request, with exponential backoff. 0 or more.
+  retries: 3
+  # Var: DOPPLER_HTTP_TLS_SKIP_VERIFY
+  # Skip TLS certificate verification (self-signed Pi-holes). Off by default.
+  tlsSkipVerify: false
+
+log:
+  # Var: DOPPLER_LOG_LEVEL
+  # debug, info, warn or error.
+  level: info
+  # Var: DOPPLER_LOG_FORMAT
+  # text or json.
+  format: text
+
+# Optional notifications: Doppler POSTs the JSON run report here after each run. The URLs
+# usually carry a token, so keep them in a file. Delivery errors are only logged. Default: none.
+webhooks:
+  # Var: DOPPLER_WEBHOOKS_SUCCESS
+  # URL to POST after a successful run. Mutually exclusive with successFile.
+  # success: ""
+  # Var: DOPPLER_WEBHOOKS_SUCCESS_FILE
+  # File holding the success URL.
+  # successFile: /run/secrets/doppler/success-webhook
+  # Var: DOPPLER_WEBHOOKS_FAILURE
+  # URL to POST after a failed run. Mutually exclusive with failureFile.
+  # failure: ""
+  # Var: DOPPLER_WEBHOOKS_FAILURE_FILE
+  # File holding the failure URL.
+  # failureFile: /run/secrets/doppler/failure-webhook
+
+health:
+  # Var: DOPPLER_HEALTH_LISTEN
+  # Address where `doppler serve` answers /healthz and /status.
+  listen: ":8080"

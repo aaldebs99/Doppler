@@ -37,6 +37,8 @@ func TestValidate(t *testing.T) {
 		{"webhook url and file", func(c *Config) { c.Webhooks.Success = "http://h"; c.Webhooks.SuccessFile = "/f" }, "webhooks.successFile"},
 		{"webhook scheme", func(c *Config) { c.Webhooks.Failure = "gopher://h/tok" }, "webhooks.failure"},
 		{"bad onChange", func(c *Config) { c.Sync.CNAMEs.OnChange = "maybe" }, "sync.cnames.onChange"},
+		{"gravity onChange", func(c *Config) { c.Sync.AdLists.Gravity = GravityOnChange }, ""},
+		{"bad gravity", func(c *Config) { c.Sync.AdLists.Gravity = "sometimes" }, "sync.adlists.gravity"},
 		{"bad level", func(c *Config) { c.Log.Level = "loud" }, "log.level"},
 		{"bad format", func(c *Config) { c.Log.Format = "xml" }, "log.format"},
 		{"timeout zero", func(c *Config) { c.HTTP.Timeout = 0 }, "http.timeout"},

@@ -23,6 +23,15 @@ const (
 	OnChangeDefer   OnChange = "defer"
 )
 
+// GravityMode selects whether a replica rebuilds gravity after its adlists changed.
+type GravityMode string
+
+// The gravity modes.
+const (
+	GravityNever    GravityMode = "never"
+	GravityOnChange GravityMode = "onChange"
+)
+
 // LogLevel is the minimum severity that is logged.
 type LogLevel string
 
@@ -72,10 +81,18 @@ type Schedule struct {
 
 // Sync selects the categories to sync.
 type Sync struct {
-	Domains  bool      `yaml:"domains"`
-	Groups   bool      `yaml:"groups"`
-	DNSHosts bool      `yaml:"dnsHosts"`
-	CNAMEs   CNAMESync `yaml:"cnames"`
+	Domains  bool       `yaml:"domains"`
+	Groups   bool       `yaml:"groups"`
+	DNSHosts bool       `yaml:"dnsHosts"`
+	CNAMEs   CNAMESync  `yaml:"cnames"`
+	AdLists  AdListSync `yaml:"adlists"`
+	Clients  bool       `yaml:"clients"`
+}
+
+// AdListSync configures adlist syncing.
+type AdListSync struct {
+	Enabled bool        `yaml:"enabled"`
+	Gravity GravityMode `yaml:"gravity"`
 }
 
 // CNAMESync configures CNAME record syncing.
@@ -124,6 +141,8 @@ func Default() Config {
 			Groups:   true,
 			DNSHosts: true,
 			CNAMEs:   CNAMESync{Enabled: true, OnChange: OnChangeRestart},
+			AdLists:  AdListSync{Enabled: true, Gravity: GravityNever},
+			Clients:  true,
 		},
 		Prune:  Prune{Enabled: true},
 		HTTP:   HTTP{Timeout: Duration(10 * time.Second), Retries: 3},
