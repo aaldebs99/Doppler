@@ -273,7 +273,7 @@ func TestAdListsAndClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, got, "GET", "/api/lists", "", "")
-	if !reflect.DeepEqual(ls, []AdList{{"https://x.example/l.txt", []int{0, 1}}}) {
+	if !reflect.DeepEqual(ls, []AdList{{Address: "https://x.example/l.txt", Groups: []int{0, 1}}}) {
 		t.Errorf("ls = %+v", ls)
 	}
 	c, got = resourceClient(t, 200, `{"clients":[{"client":"10.0.0.0/24","id":1,"groups":[2]}]}`)
@@ -282,7 +282,7 @@ func TestAdListsAndClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, got, "GET", "/api/clients", "", "")
-	if !reflect.DeepEqual(cs, []ClientEntry{{"10.0.0.0/24", []int{2}}}) {
+	if !reflect.DeepEqual(cs, []ClientEntry{{Client: "10.0.0.0/24", Groups: []int{2}}}) {
 		t.Errorf("cs = %+v", cs)
 	}
 }

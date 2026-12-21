@@ -70,9 +70,32 @@ func (c *Client) buildURL(path string, query url.Values) (*url.URL, error) {
 
 // attempt performs a single HTTP exchange under its own per-request deadline.
 func (c *Client) attempt(ctx context.Context, method string, target *url.URL, payload []byte, out any) error {
-	if c.timeout > 0 {
+	return c.exchange(ctx, c.timeout, method, target, payload, func(body io.Reader) error {
+		return decodeJSONBody(method, target, body, out)
+	})
+}
+
+// decodeJSONBody reads a 2xx body fully and decodes it into out (when there is one).
+func decodeJSONBody(method string, target *url.URL, body io.Reader, out any) error {
+	data, err := io.ReadAll(io.LimitReader(body, maxResponseBytes))
+	if err != nil {
+		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
+	}
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("pihole: %s %s: decode response: %w", method, target.EscapedPath(), err)
+	}
+	return nil
+}
+
+// exchange performs one HTTP exchange under timeout (zero: none). A 2xx body is handed to onOK as
+// a stream; redirects and non-2xx answers become *APIError.
+func (c *Client) exchange(ctx context.Context, timeout time.Duration, method string, target *url.URL, payload []byte, onOK func(io.Reader) error) error {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	var rdr io.Reader
@@ -98,6 +121,11 @@ func (c *Client) attempt(ctx context.Context, method string, target *url.URL, pa
 		return fmt.Errorf("pihole: %s %s: %w", method, target.EscapedPath(), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		err := onOK(resp.Body)
+		c.log.Debug("pihole response", "method", method, "path", target.EscapedPath(), "status", resp.StatusCode)
+		return err
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return fmt.Errorf("pihole: %s %s: read response: %w: %w", method, target.EscapedPath(), errTransient, err)
@@ -106,16 +134,7 @@ func (c *Client) attempt(ctx context.Context, method string, target *url.URL, pa
 	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
 		return redirectError(method, target.EscapedPath(), resp)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return decodeAPIError(method, target.EscapedPath(), resp.StatusCode, data)
-	}
-	if out == nil || len(data) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("pihole: %s %s: decode response: %w", method, target.EscapedPath(), err)
-	}
-	return nil
+	return decodeAPIError(method, target.EscapedPath(), resp.StatusCode, data)
 }
 
 func decodeAPIError(method, path string, status int, data []byte) *APIError {
