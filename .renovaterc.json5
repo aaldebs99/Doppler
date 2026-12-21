@@ -77,8 +77,8 @@
     { matchUpdateTypes: ["digest"], labels: ["type/digest"] },
 
     // ── 1. Semantic commits: `<type>(<scope>): update <topic> (v1 → v2)` ────────────────────
-    // Majors are breaking feats (`!`), minors feats, patch/digest fixes. cliff.toml groups the
-    // changelog on exactly these types.
+    // Majors are breaking feats (`!`), minors feats, patch/digest fixes. release-please bumps the
+    // version and groups the changelog on exactly these types (release-please-config.json).
     {
       matchUpdateTypes: ["major"],
       semanticCommitType: "feat",

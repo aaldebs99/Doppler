@@ -35,8 +35,6 @@ actionlint = "1.7.12"
 # Fully-qualified so mise never falls back to the registry's `cargo:zizmor` source build.
 "aqua:zizmorcore/zizmor" = "1.33.1"
 hadolint = "2.16.1"
-# Renders CHANGELOG.md from conventional commits (cliff.toml). `mise run changelog`.
-git-cliff = "2.14.2"
 
 [settings]
 # Maintain .mise/mise.lock: the exact resolved version, download URL and checksum per platform,
@@ -226,11 +224,12 @@ run = "docker build --build-arg VERSION=dev -t doppler:dev ."
 
 [tasks."release:binaries"]
 description = "Cross-compile release archives and checksums.txt into dist/ (needs VERSION=vX.Y.Z)"
-# The release workflow runs this on a `v*.*.*` tag with VERSION set to the tag name, then uploads
-# dist/*.tar.gz and dist/checksums.txt to the GitHub Release. Each archive holds one static binary
-# named `doppler`. checksums.txt is in `sha256sum` format, so `sha256sum -c --ignore-missing
-# checksums.txt` verifies a download. Flags as in `build`, plus `-s -w` (no symbol table, no DWARF)
-# and the version stamp. Fails at once when VERSION is unset or empty.
+# The release workflow runs this once release-please has tagged vX.Y.Z, with VERSION set to that
+# tag, then attaches dist/*.tar.gz and dist/checksums.txt to the GitHub Release. Each archive
+# holds one static binary named `doppler`. checksums.txt is in `sha256sum` format, so
+# `sha256sum -c --ignore-missing checksums.txt` verifies a download. Flags as in `build`, plus
+# `-s -w` (no symbol table, no DWARF) and the version stamp. Fails at once when VERSION is unset
+# or empty.
 run = '''
 set -eu
 version="${VERSION:?set VERSION to the release tag, e.g. VERSION=v1.2.3 mise run release:binaries}"
@@ -251,10 +250,6 @@ cd dist
 sha256sum "doppler_${version}_"*.tar.gz > checksums.txt
 cat checksums.txt
 '''
-
-[tasks.changelog]
-description = "Render CHANGELOG.md from conventional commits (git-cliff, cliff.toml)"
-run = "git-cliff --output CHANGELOG.md"
 
 # ── The gate list ─────────────────────────────────────────────────────────────────────────────
 

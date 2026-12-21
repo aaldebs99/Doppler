@@ -27,6 +27,7 @@ stage_fixed = true
 glob = ["*.json", "*.json5", "*.jsonc", "*.md", "*.yaml", "*.yml", "*.toml"]
 exclude = [
   "CHANGELOG.md",
+  ".release-please-manifest.json",
   ".mise/mise.lock",
   "go.sum",
   "tools/xtask/go.sum",

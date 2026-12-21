@@ -19,8 +19,9 @@ spec:
           app:
             image:
               repository: ghcr.io/aaldebs99/doppler
-              # Image tags have no leading v: the git tag v1.0.0 publishes 1.0.0. Pin a release (and a digest if you like).
-              tag: X.Y.Z
+              # Image tags have no leading v: the git tag v1.0.0 publishes 1.0.0. Each release PR moves
+              # this to the new release; pin a digest too if you like.
+              tag: 0.1.0 # x-release-please-version
             args: ["serve"]
             probes:
               liveness:

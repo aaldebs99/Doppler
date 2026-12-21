@@ -47,12 +47,14 @@ Adding another one needs the maintainer's approval first.
 | `ratchet`, `ratchet:{lines,complexity,suppressions,pins,test}`                | forward-only gates (docs/ratchets.md)           |
 | `build`, `build:image`                                                        | static binary in `dist/` / image `doppler:dev`  |
 | `release:binaries`                                                            | release archives + checksums (`VERSION=vX.Y.Z`) |
-| `changelog`                                                                   | git-cliff -> CHANGELOG.md                       |
 | `ci`, `ci:parity`                                                             | the full gate / CI-list parity                  |
 
-Releases are `vX.Y.Z` tags (Go module versions need the `v`); pushing one runs
-`.github/workflows/release.yml`. Commit subjects and PR titles are Conventional Commits, because
-git-cliff builds the changelog from them.
+Releases are cut by release-please (`.github/workflows/release.yml`, `release-please-config.json`).
+Every push to main refreshes a `chore(main): release X.Y.Z` PR; merging it tags `vX.Y.Z` (Go
+module versions need the `v`), builds the archives and the image, and publishes the GitHub
+Release. Never push a release tag by hand or edit `CHANGELOG.md` or
+`.release-please-manifest.json`. Commit subjects and PR titles are Conventional Commits, because
+release-please derives the version and the changelog from them.
 
 ## Principles
 

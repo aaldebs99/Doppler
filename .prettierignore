@@ -4,8 +4,9 @@
 # INVARIANT: the `exclude` list of the oxfmt command in .lefthook.toml MUST mirror this file.
 # Lefthook globs do not read .prettierignore, and handing oxfmt only ignored paths is an error.
 
-# git-cliff prepends to this on every release.
+# release-please writes these in every release PR, in its own format.
 CHANGELOG.md
+.release-please-manifest.json
 
 # Lockfiles and checksum databases: mise and the go command rewrite these wholesale.
 .mise/mise.lock
