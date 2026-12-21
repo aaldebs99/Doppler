@@ -13,9 +13,9 @@ func (s *Syncer) SetReadyWait(poll, timeout time.Duration) {
 	s.readyTimeout = timeout
 }
 
-// HoldRestartLock takes the lock that serialises FTL restarts across replicas, as a replica in its
-// CNAME phase would, and returns the function that releases it.
-func (s *Syncer) HoldRestartLock() (release func()) {
-	s.restartMu.Lock()
-	return s.restartMu.Unlock
+// HoldHeavyLock takes the lock that serialises FTL restarts and gravity runs across replicas, as a
+// replica in its CNAME or gravity phase would, and returns the function that releases it.
+func (s *Syncer) HoldHeavyLock() (release func()) {
+	s.heavyMu.Lock()
+	return s.heavyMu.Unlock
 }

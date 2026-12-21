@@ -32,8 +32,17 @@ type Client interface {
 	DeleteConfigItem(ctx context.Context, p pihole.ConfigPath, item string, restart bool) error
 
 	AdLists(ctx context.Context) ([]pihole.AdList, error)
+	AddAdList(ctx context.Context, a pihole.AdListInput) error
+	UpdateAdList(ctx context.Context, a pihole.AdListInput) error
+	DeleteAdList(ctx context.Context, t pihole.AdListType, address string) error
+
 	Clients(ctx context.Context) ([]pihole.ClientEntry, error)
+	AddClient(ctx context.Context, c pihole.ClientInput) error
+	UpdateClient(ctx context.Context, c pihole.ClientInput) error
+	DeleteClient(ctx context.Context, client string) error
+
 	RestartDNS(ctx context.Context) error
+	RunGravity(ctx context.Context) error
 }
 
 // ClientFactory builds the client for one configured Pi-hole. It is called once per instance per

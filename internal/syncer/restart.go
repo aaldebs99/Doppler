@@ -17,21 +17,22 @@ const (
 	readyPoll    = 250 * time.Millisecond
 )
 
-// lockRestarts takes the Syncer's restart lock for a part of the sync that may restart FTL: the
-// CNAME writes with their restartdns fallback, or the retry of a restart an earlier run missed.
-// FTL re-imports its query history when it starts, so replicas behind one Service restarting
-// together would all be slow together; the lock lets one replica at a time through. The returned
-// function ends the part: if FTL restarted meanwhile, it first waits for the API to answer again,
-// so that the next replica's restart and this replica's logout both come after FTL is back (a
-// logout racing the restart would leave a session that FTL restores from its database).
-func (r *replicaRun) lockRestarts(ctx context.Context) (unlock func()) {
-	r.s.restartMu.Lock()
+// lockHeavy takes the Syncer's heavy-operation lock for a part of the sync that may restart FTL or
+// rebuild gravity: the CNAME writes with their restartdns fallback, the retry of a restart an
+// earlier run missed, or a gravity run. FTL re-imports its query history when it starts, and
+// gravity re-downloads every list, so replicas behind one Service doing either together would all
+// be slow together; the lock lets one replica at a time through. The returned function ends the
+// part: if FTL restarted meanwhile, it first waits for the API to answer again, so that the next
+// replica's restart or gravity run and this replica's logout all come after FTL is back (a logout
+// racing the restart would leave a session that FTL restores from its database).
+func (r *replicaRun) lockHeavy(ctx context.Context) (unlock func()) {
+	r.s.heavyMu.Lock()
 	r.restartedAt = time.Time{}
 	return func() {
 		if !r.restartedAt.IsZero() {
 			r.awaitAPI(ctx, r.restartedAt)
 		}
-		r.s.restartMu.Unlock()
+		r.s.heavyMu.Unlock()
 	}
 }
 
@@ -75,15 +76,15 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// cnames sends the CNAME writes and settles the restart, holding the restart lock throughout.
-// FTL saves CNAMEs even with ?restart=false, so once any CNAME write went through, or may have,
-// the change must be made live: by the last write's own restart, by one restartdns when that
-// write did not go through, or, under defer, by whoever restarts FTL next.
+// cnames sends the CNAME writes and settles the restart, holding the heavy-operation lock
+// throughout. FTL saves CNAMEs even with ?restart=false, so once any CNAME write went through, or
+// may have, the change must be made live: by the last write's own restart, by one restartdns when
+// that write did not go through, or, under defer, by whoever restarts FTL next.
 func (r *replicaRun) cnames(ctx context.Context, ws []write) {
 	if len(ws) == 0 || r.stopped {
 		return
 	}
-	unlock := r.lockRestarts(ctx)
+	unlock := r.lockHeavy(ctx)
 	defer unlock()
 	start := r.s.now()
 	o := r.run(ctx, ws)
@@ -135,8 +136,9 @@ func (r *replicaRun) restartDNS(ctx context.Context) bool {
 
 // settlePendingRestart deals with a replica whose earlier CNAME changes never went live, before
 // anything is read. If FTL has started since (someone restarted it by hand, say), the changes are
-// live and the flag goes. Otherwise Doppler tries restartdns again, under the restart lock; if that
-// fails too, the replica stays pending from the same moment. A dry run leaves the flag alone.
+// live and the flag goes. Otherwise Doppler tries restartdns again, under the heavy-operation
+// lock; if that fails too, the replica stays pending from the same moment. A dry run leaves the
+// flag alone.
 func (r *replicaRun) settlePendingRestart(ctx context.Context) {
 	if r.s.cfg.DryRun {
 		return
@@ -151,7 +153,7 @@ func (r *replicaRun) settlePendingRestart(ctx context.Context) {
 		return
 	}
 	r.log.Info("retrying the FTL restart a previous run could not make")
-	unlock := r.lockRestarts(ctx)
+	unlock := r.lockHeavy(ctx)
 	defer unlock()
 	r.restartDNS(ctx)
 }

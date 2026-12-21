@@ -23,7 +23,7 @@ const (
 
 // Syncer runs syncs from the primary to every replica. It remembers, across runs, the replicas
 // whose CNAME changes are saved but not yet live, and since when, and it lets one replica at a time
-// restart FTL, across overlapping runs too.
+// restart FTL or rebuild gravity, across overlapping runs too.
 type Syncer struct {
 	cfg     config.Config
 	factory ClientFactory
@@ -37,9 +37,10 @@ type Syncer struct {
 	// FTL restarting. Any FTL start after that time has made them live.
 	pendingSince map[string]time.Time
 
-	// restartMu lets one replica at a time through the part of its sync that may restart FTL, and
-	// keeps it there until its API answers again (see lockRestarts).
-	restartMu sync.Mutex
+	// heavyMu lets one replica at a time through the part of its sync that may restart FTL or
+	// rebuild gravity, and keeps it there until its API answers again after a restart (see
+	// lockHeavy).
+	heavyMu sync.Mutex
 	// readyTimeout bounds that wait; readyPoll is the first pause between its polls. Tests shorten
 	// both.
 	readyTimeout time.Duration
@@ -57,6 +58,8 @@ func New(cfg config.Config, factory ClientFactory, log *slog.Logger) *Syncer {
 			KindDomains: cfg.Sync.Domains,
 			KindHosts:   cfg.Sync.DNSHosts,
 			KindCNAMEs:  cfg.Sync.CNAMEs.Enabled,
+			KindAdLists: cfg.Sync.AdLists.Enabled,
+			KindClients: cfg.Sync.Clients,
 		},
 		Prune:             cfg.Prune.Enabled,
 		AllowEmptyPrimary: cfg.Prune.AllowEmptyPrimary,
@@ -110,12 +113,12 @@ type replicaRun struct {
 	c   Client
 	log *slog.Logger
 	rep *ReplicaReport
-	// groupIDs maps the replica's group names to IDs, for domain writes.
+	// groupIDs maps the replica's group names to IDs, for domain, adlist and client writes.
 	groupIDs map[string]int
 	// stopped is set by the first failed write; no write follows it.
 	stopped bool
-	// restartedAt is set, while the replica holds the restart lock, to just before the request
-	// that restarted FTL.
+	// restartedAt is set, while the replica holds the heavy-operation lock, to just before the
+	// request that restarted FTL.
 	restartedAt time.Time
 }
 
@@ -133,8 +136,8 @@ func (s *Syncer) syncReplica(ctx context.Context, inst config.Instance, primary 
 	return *r.rep
 }
 
-// sync is login, version check, pending restart, read, plan, then apply or log the plan. The
-// session is closed on every path.
+// sync is login, version check, pending restart, read, plan, then apply (with gravity) or log the
+// plan. The session is closed on every path.
 func (r *replicaRun) sync(ctx context.Context, inst config.Instance, primary Snapshot) {
 	c, err := r.s.factory(inst)
 	if err != nil {
@@ -166,6 +169,7 @@ func (r *replicaRun) sync(ctx context.Context, inst config.Instance, primary Sna
 	ws := schedule(plan, r.s.cfg.Sync.CNAMEs.OnChange)
 	if r.s.cfg.DryRun {
 		r.planned(ws.all())
+		r.plannedGravity(plan.AdLists)
 		return
 	}
 	r.apply(ctx, ws)

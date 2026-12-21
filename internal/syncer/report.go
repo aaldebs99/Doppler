@@ -32,6 +32,8 @@ type ReplicaReport struct {
 	// RestartPending says CNAME changes are saved on the replica but not live yet; the next run
 	// of the same Syncer retries the restart first.
 	RestartPending bool `json:"restartPending"`
+	// GravityRan says the replica rebuilt gravity during this run, after its adlists changed.
+	GravityRan bool `json:"gravityRan"`
 }
 
 // Report is the outcome of one run.

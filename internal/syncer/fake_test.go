@@ -47,7 +47,9 @@ var (
 var writeMethods = map[string]bool{
 	"AddGroup": true, "UpdateGroup": true, "DeleteGroup": true,
 	"AddDomain": true, "UpdateDomain": true, "DeleteDomain": true,
-	"AddConfigItem": true, "DeleteConfigItem": true, "RestartDNS": true,
+	"AddAdList": true, "UpdateAdList": true, "DeleteAdList": true,
+	"AddClient": true, "UpdateClient": true, "DeleteClient": true,
+	"AddConfigItem": true, "DeleteConfigItem": true, "RestartDNS": true, "RunGravity": true,
 }
 
 // call is one recorded client call.
@@ -109,32 +111,37 @@ type fake struct {
 	// restarts counts FTL restarts: successful restart=true writes and restartdns calls.
 	restarts int
 	// window, when set, hears when FTL goes down for a restart and when it first answers again.
-	window *restartWindow
+	window *overlap
 	// restarting is set from a restart until FTL first answers again.
 	restarting bool
+
+	// gravityWindow, when set, hears when each gravity run starts and ends.
+	gravityWindow *overlap
+	// gravityHold is how long a gravity run takes.
+	gravityHold time.Duration
 }
 
-// restartWindow tracks, across fakes, how many replicas are between an FTL restart and their API
-// answering again, and the most that ever were at once.
-type restartWindow struct {
+// overlap tracks, across fakes, how many replicas are inside one window at once (between an FTL
+// restart and their API answering again, or in a gravity run), and the most that ever were.
+type overlap struct {
 	mu       sync.Mutex
 	in, most int
 }
 
-func (w *restartWindow) enter() {
+func (w *overlap) enter() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.in++
 	w.most = max(w.most, w.in)
 }
 
-func (w *restartWindow) leave() {
+func (w *overlap) leave() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.in--
 }
 
-func (w *restartWindow) peak() int {
+func (w *overlap) peak() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.most
@@ -175,7 +182,6 @@ func (f *fake) restartCount() int {
 func newFake(s syncer.Snapshot) *fake {
 	f := &fake{
 		version: "v6.9", uptime: longUptime, groups: slices.Clone(s.Groups), readOnly: s.ReadOnly,
-		adLists: slices.Clone(s.AdLists), clients: slices.Clone(s.Clients),
 		config: map[pihole.ConfigPath]*pihole.ConfigArray{
 			pihole.PathDNSHosts:     {Values: slices.Clone(s.Hosts.Values), EnvVar: s.Hosts.EnvVar},
 			pihole.PathCNAMERecords: {Values: slices.Clone(s.CNAMEs.Values), EnvVar: s.CNAMEs.EnvVar},
@@ -186,7 +192,27 @@ func newFake(s syncer.Snapshot) *fake {
 		d.Groups = slices.Clone(d.Groups)
 		f.domains = append(f.domains, d)
 	}
+	f.adLists = cloneAdLists(s.AdLists)
+	f.clients = cloneClients(s.Clients)
 	return f
+}
+
+func cloneAdLists(lists []pihole.AdList) []pihole.AdList {
+	out := make([]pihole.AdList, 0, len(lists))
+	for _, l := range lists {
+		l.Groups = slices.Clone(l.Groups)
+		out = append(out, l)
+	}
+	return out
+}
+
+func cloneClients(clients []pihole.ClientEntry) []pihole.ClientEntry {
+	out := make([]pihole.ClientEntry, 0, len(clients))
+	for _, c := range clients {
+		c.Groups = slices.Clone(c.Groups)
+		out = append(out, c)
+	}
+	return out
 }
 
 // fail makes every call with this key fail with err and change nothing.
@@ -520,7 +546,48 @@ func (f *fake) AdLists(ctx context.Context) ([]pihole.AdList, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.adLists), nil
+	return cloneAdLists(f.adLists), nil
+}
+
+func adListName(t pihole.AdListType, address string) string { return string(t) + " " + address }
+
+// adListIndex finds an adlist by type and exact address, as Pi-hole's UNIQUE(address, type) does.
+func (f *fake) adListIndex(t pihole.AdListType, address string) int {
+	return slices.IndexFunc(f.adLists, func(l pihole.AdList) bool { return l.Type == t && l.Address == address })
+}
+
+func (f *fake) AddAdList(ctx context.Context, a pihole.AdListInput) error {
+	return f.write(ctx, call{method: "AddAdList", item: adListName(a.Type, a.Address)}, func() error {
+		if f.adListIndex(a.Type, a.Address) >= 0 {
+			return alreadyPresent()
+		}
+		f.adLists = append(f.adLists, pihole.AdList{
+			Address: a.Address, Type: a.Type, Comment: a.Comment, Groups: slices.Clone(a.Groups), Enabled: a.Enabled,
+		})
+		return nil
+	})
+}
+
+func (f *fake) UpdateAdList(ctx context.Context, a pihole.AdListInput) error {
+	return f.write(ctx, call{method: "UpdateAdList", item: adListName(a.Type, a.Address)}, func() error {
+		i := f.adListIndex(a.Type, a.Address)
+		if i < 0 {
+			return notFound()
+		}
+		f.adLists[i].Comment, f.adLists[i].Groups, f.adLists[i].Enabled = a.Comment, slices.Clone(a.Groups), a.Enabled
+		return nil
+	})
+}
+
+func (f *fake) DeleteAdList(ctx context.Context, t pihole.AdListType, address string) error {
+	return f.write(ctx, call{method: "DeleteAdList", item: adListName(t, address)}, func() error {
+		i := f.adListIndex(t, address)
+		if i < 0 {
+			return notFound()
+		}
+		f.adLists = slices.Delete(f.adLists, i, i+1)
+		return nil
+	})
 }
 
 func (f *fake) Clients(ctx context.Context) ([]pihole.ClientEntry, error) {
@@ -529,7 +596,44 @@ func (f *fake) Clients(ctx context.Context) ([]pihole.ClientEntry, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.clients), nil
+	return cloneClients(f.clients), nil
+}
+
+// clientIndex finds a client by its exact identifier: Pi-hole stores it as given.
+func (f *fake) clientIndex(client string) int {
+	return slices.IndexFunc(f.clients, func(c pihole.ClientEntry) bool { return c.Client == client })
+}
+
+func (f *fake) AddClient(ctx context.Context, c pihole.ClientInput) error {
+	return f.write(ctx, call{method: "AddClient", item: c.Client}, func() error {
+		if f.clientIndex(c.Client) >= 0 {
+			return alreadyPresent()
+		}
+		f.clients = append(f.clients, pihole.ClientEntry{Client: c.Client, Comment: c.Comment, Groups: slices.Clone(c.Groups)})
+		return nil
+	})
+}
+
+func (f *fake) UpdateClient(ctx context.Context, c pihole.ClientInput) error {
+	return f.write(ctx, call{method: "UpdateClient", item: c.Client}, func() error {
+		i := f.clientIndex(c.Client)
+		if i < 0 {
+			return notFound()
+		}
+		f.clients[i].Comment, f.clients[i].Groups = c.Comment, slices.Clone(c.Groups)
+		return nil
+	})
+}
+
+func (f *fake) DeleteClient(ctx context.Context, client string) error {
+	return f.write(ctx, call{method: "DeleteClient", item: client}, func() error {
+		i := f.clientIndex(client)
+		if i < 0 {
+			return notFound()
+		}
+		f.clients = slices.Delete(f.clients, i, i+1)
+		return nil
+	})
 }
 
 func (f *fake) RestartDNS(ctx context.Context) error {
@@ -537,6 +641,20 @@ func (f *fake) RestartDNS(ctx context.Context) error {
 	if err == nil {
 		f.restart()
 	}
+	return err
+}
+
+// RunGravity takes gravityHold and answers as its fault says. A gravity run never restarts FTL.
+func (f *fake) RunGravity(ctx context.Context) error {
+	f.mu.Lock()
+	w, hold := f.gravityWindow, f.gravityHold
+	f.mu.Unlock()
+	if w != nil {
+		w.enter()
+		defer w.leave()
+	}
+	err := f.write(ctx, call{method: "RunGravity"}, func() error { return nil })
+	time.Sleep(hold)
 	return err
 }
 

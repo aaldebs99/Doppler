@@ -17,6 +17,9 @@ const (
 	exact = pihole.MatchExact
 	regex = pihole.MatchRegex
 
+	allowList = pihole.AdListAllow
+	blockList = pihole.AdListBlock
+
 	envHosts  = "env-pinned: dns.hosts is set via FTLCONF environment variable"
 	envCNAMEs = "env-pinned: dns.cnameRecords is set via FTLCONF environment variable"
 	readOnly  = "read-only: misc.readOnly is true"
@@ -34,15 +37,34 @@ func item(t pihole.ListType, k pihole.MatchKind, domain string, groups ...string
 	return syncer.DomainItem{Type: t, Kind: k, Domain: domain, Enabled: true, Groups: groups}
 }
 
+func adlist(t pihole.AdListType, address string, groups ...int) pihole.AdList {
+	return pihole.AdList{Type: t, Address: address, Groups: groups, Enabled: true}
+}
+
+func adlistItem(t pihole.AdListType, address string, groups ...string) syncer.AdListItem {
+	return syncer.AdListItem{Type: t, Address: address, Enabled: true, Groups: groups}
+}
+
+func client(id string, groups ...int) pihole.ClientEntry {
+	return pihole.ClientEntry{Client: id, Groups: groups}
+}
+
+func clientItem(id string, groups ...string) syncer.ClientItem {
+	return syncer.ClientItem{Client: id, Groups: groups}
+}
+
 func entry(raw, key string) syncer.ConfigEntry { return syncer.ConfigEntry{Raw: raw, Key: key} }
 
 func cfg(values ...string) pihole.ConfigArray { return pihole.ConfigArray{Values: values} }
 
-// fixture is an instance with a Default and a kids group, two domains, one host and one CNAME.
+// fixture is an instance with a Default and a kids group, two domains, an adlist, a client, one
+// host and one CNAME.
 func fixture() syncer.Snapshot {
 	return syncer.Snapshot{
 		Groups:  []pihole.Group{grp(0, "Default"), grp(1, "kids")},
 		Domains: []pihole.Domain{dom(deny, exact, "ads.example", 0, 1), dom(allow, regex, `^ok\.`, 0)},
+		AdLists: []pihole.AdList{adlist(blockList, "https://lists.example/hosts.txt", 0, 1)},
+		Clients: []pihole.ClientEntry{client("aa:bb:cc:dd:ee:ff", 1)},
 		Hosts:   cfg("10.0.0.5 nas.lan"),
 		CNAMEs:  cfg("www.lan,nas.lan"),
 	}
@@ -77,6 +99,10 @@ func counts(p syncer.ReplicaPlan, kind syncer.Kind) [3]int {
 		return tally(p.Groups)
 	case syncer.KindDomains:
 		return tally(p.Domains)
+	case syncer.KindAdLists:
+		return tally(p.AdLists)
+	case syncer.KindClients:
+		return tally(p.Clients)
 	case syncer.KindHosts:
 		return tally(p.Hosts)
 	case syncer.KindCNAMEs:
@@ -288,9 +314,9 @@ func TestPlan_DefaultGroupNeverDeleted(t *testing.T) {
 
 func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 	t.Parallel()
-	adlist := func(groups ...int) pihole.AdList {
-		return pihole.AdList{Address: "https://lists.example/a.txt", Groups: groups}
-	}
+	// A replica-only adlist or client keeps its groups only while its kind is not synced: a synced
+	// one is pruned in the same plan (see TestPlan_UnsyncedAdListsStillProtectGroups).
+	listIn := func(groups ...int) pihole.AdList { return adlist(blockList, "https://lists.example/a.txt", groups...) }
 	tests := []struct {
 		name    string
 		mutate  func(*syncer.Snapshot)
@@ -300,14 +326,16 @@ func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 	}{
 		{name: "unreferenced", mutate: func(*syncer.Snapshot) {}, deletes: []syncer.GroupItem{gi("local")}},
 		{
-			name:   "adlist",
-			mutate: func(s *syncer.Snapshot) { s.AdLists = []pihole.AdList{adlist(0, 9)} },
-			kept:   []syncer.KeptGroup{{Name: "local", AdLists: 1}},
+			name:    "adlist",
+			mutate:  func(s *syncer.Snapshot) { s.AdLists = []pihole.AdList{listIn(0, 9)} },
+			disable: []syncer.Kind{syncer.KindAdLists},
+			kept:    []syncer.KeptGroup{{Name: "local", AdLists: 1}},
 		},
 		{
-			name:   "client",
-			mutate: func(s *syncer.Snapshot) { s.Clients = []pihole.ClientEntry{{Client: "10.0.0.20", Groups: []int{9}}} },
-			kept:   []syncer.KeptGroup{{Name: "local", Clients: 1}},
+			name:    "client",
+			mutate:  func(s *syncer.Snapshot) { s.Clients = []pihole.ClientEntry{client("10.0.0.20", 9)} },
+			disable: []syncer.Kind{syncer.KindClients},
+			kept:    []syncer.KeptGroup{{Name: "local", Clients: 1}},
 		},
 		{
 			// The plan takes the domain out of the group before it deletes groups.
@@ -329,21 +357,22 @@ func TestPlan_GroupPruneKeptWhenReferenced(t *testing.T) {
 		{
 			name: "every reference counted once per entry",
 			mutate: func(s *syncer.Snapshot) {
-				s.AdLists = []pihole.AdList{adlist(9, 9), adlist(9), adlist(0)}
-				s.Clients = []pihole.ClientEntry{{Client: "10.0.0.20", Groups: []int{0, 9}}}
+				s.AdLists = []pihole.AdList{listIn(9, 9), listIn(9), listIn(0)}
+				s.Clients = []pihole.ClientEntry{client("10.0.0.20", 0, 9)}
 				s.Domains[1].Groups = []int{0, 9, 9}
 				s.Domains = append(s.Domains, dom(deny, exact, "local.example", 9))
 			},
-			disable: []syncer.Kind{syncer.KindDomains},
+			disable: []syncer.Kind{syncer.KindDomains, syncer.KindAdLists, syncer.KindClients},
 			kept:    []syncer.KeptGroup{{Name: "local", AdLists: 2, Clients: 1, Domains: 2}},
 		},
 		{
 			name: "kept sorted by name",
 			mutate: func(s *syncer.Snapshot) {
 				s.Groups = append(s.Groups, grp(8, "alpha"), grp(10, "zeta"))
-				s.AdLists = []pihole.AdList{adlist(10, 9, 8)}
+				s.AdLists = []pihole.AdList{listIn(10, 9, 8)}
 			},
-			kept: []syncer.KeptGroup{{Name: "alpha", AdLists: 1}, {Name: "local", AdLists: 1}, {Name: "zeta", AdLists: 1}},
+			disable: []syncer.Kind{syncer.KindAdLists},
+			kept:    []syncer.KeptGroup{{Name: "alpha", AdLists: 1}, {Name: "local", AdLists: 1}, {Name: "zeta", AdLists: 1}},
 		},
 	}
 	for _, tt := range tests {
@@ -384,9 +413,10 @@ func TestPlan_GroupDeletedWithItsMembershipInOneRun(t *testing.T) {
 		t.Errorf("kept = %+v, want none", got.Kept)
 	}
 
-	// An adlist still keeps the group, and the domain that is about to leave it is not counted.
-	replica.AdLists = []pihole.AdList{{Address: "https://lists.example/a.txt", Groups: []int{5}}}
-	withList := syncer.Plan(primary, replica, all(true))
+	// An adlist the plan does not sync still keeps the group, and the domain that is about to leave
+	// it is not counted.
+	replica.AdLists = []pihole.AdList{adlist(blockList, "https://lists.example/a.txt", 5)}
+	withList := syncer.Plan(primary, replica, without(all(true), syncer.KindAdLists))
 	if want := []syncer.KeptGroup{{Name: "old", AdLists: 1}}; !slices.Equal(withList.Kept, want) {
 		t.Errorf("with an adlist: kept = %+v, want %+v", withList.Kept, want)
 	}
@@ -522,6 +552,8 @@ func TestPlan_DisabledKindsEmpty(t *testing.T) {
 	other := syncer.Snapshot{
 		Groups:  []pihole.Group{grp(0, "Default"), grp(5, "other")},
 		Domains: []pihole.Domain{dom(allow, exact, "other.example", 5)},
+		AdLists: []pihole.AdList{adlist(allowList, "https://lists.example/other.txt", 5)},
+		Clients: []pihole.ClientEntry{client("10.0.0.99", 5)},
 		Hosts:   cfg("10.0.0.9 other.lan"),
 		CNAMEs:  cfg("x.lan,other.lan"),
 	}
@@ -564,7 +596,8 @@ func TestPlan_DisabledKindsEmpty(t *testing.T) {
 // warning), plus the replica's own memberships in groups the primary does not have.
 func TestPlan_GroupsDisabledFiltersMembership(t *testing.T) {
 	t.Parallel()
-	opts := without(all(true), syncer.KindGroups)
+	// Domains only: TestPlan_GroupsDisabledKeepsLocalMemberships covers adlists and clients.
+	opts := without(all(true), syncer.KindGroups, syncer.KindAdLists, syncer.KindClients)
 	t.Run("primary groups missing on the replica are left out", func(t *testing.T) {
 		t.Parallel()
 		primary := fixture()
@@ -623,7 +656,10 @@ func TestPlan_GroupsDisabledFiltersMembership(t *testing.T) {
 func TestPlan_EmptyPrimaryGuard(t *testing.T) {
 	t.Parallel()
 	emptied := func(mutate func(*syncer.Snapshot)) syncer.Snapshot { s := fixture(); mutate(&s); return s }
-	defaultOnly := emptied(func(s *syncer.Snapshot) { s.Groups = s.Groups[:1]; s.Domains[0].Groups = []int{0} })
+	defaultOnly := emptied(func(s *syncer.Snapshot) {
+		s.Groups = s.Groups[:1]
+		s.Domains[0].Groups, s.AdLists[0].Groups, s.Clients[0].Groups = []int{0}, []int{0}, nil
+	})
 	// withOld has a replica-only group that nothing references, so group protection cannot keep it:
 	// only the guard can stop its delete. (kids is listed by a surviving domain and would be kept.)
 	withOld := emptied(func(s *syncer.Snapshot) { s.Groups = append(s.Groups, grp(4, "old")) })
@@ -641,9 +677,17 @@ func TestPlan_EmptyPrimaryGuard(t *testing.T) {
 		{name: "domains", primary: emptied(func(s *syncer.Snapshot) { s.Domains = nil }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindDomains: 2}},
 		{name: "hosts", primary: emptied(func(s *syncer.Snapshot) { s.Hosts = cfg() }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindHosts: 1}},
 		{name: "cnames", primary: emptied(func(s *syncer.Snapshot) { s.CNAMEs = cfg() }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindCNAMEs: 1}},
+		{name: "adlists", primary: emptied(func(s *syncer.Snapshot) { s.AdLists = nil }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindAdLists: 1}},
+		{name: "clients", primary: emptied(func(s *syncer.Snapshot) { s.Clients = nil }), replica: fixture(), opts: all(true), guarded: map[syncer.Kind]int{syncer.KindClients: 1}},
+		{
+			name: "adlists and clients: allowEmptyPrimary overrides", primary: emptied(func(s *syncer.Snapshot) { s.AdLists, s.Clients = nil, nil }),
+			replica: fixture(), opts: pruneAll, deletes: map[syncer.Kind]int{syncer.KindAdLists: 1, syncer.KindClients: 1},
+		},
 		{
 			name: "every kind", primary: onlyDefault(), replica: withOld, opts: all(true),
-			guarded: map[syncer.Kind]int{syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
+			guarded: map[syncer.Kind]int{
+				syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1, syncer.KindAdLists: 1, syncer.KindClients: 1,
+			},
 		},
 		{
 			name: "other kinds still prune", primary: emptied(func(s *syncer.Snapshot) { s.Domains = nil; s.Hosts = cfg("10.0.0.6 new.lan") }), replica: fixture(), opts: all(true),
@@ -651,7 +695,9 @@ func TestPlan_EmptyPrimaryGuard(t *testing.T) {
 		},
 		{
 			name: "allowEmptyPrimary overrides", primary: onlyDefault(), replica: withOld, opts: pruneAll,
-			deletes: map[syncer.Kind]int{syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1},
+			deletes: map[syncer.Kind]int{
+				syncer.KindGroups: 2, syncer.KindDomains: 2, syncer.KindHosts: 1, syncer.KindCNAMEs: 1, syncer.KindAdLists: 1, syncer.KindClients: 1,
+			},
 		},
 		{name: "prune off", primary: onlyDefault(), replica: withOld, opts: all(false)},
 		{name: "replica empty too", primary: onlyDefault(), replica: onlyDefault(), opts: all(true)},
@@ -709,11 +755,14 @@ func TestPlan_DoesNotModifyInputs(t *testing.T) {
 		primary, replica = fixture(), fixture()
 		primary.Domains[0].Groups = []int{42, 1, 0, 1}
 		primary.Hosts = cfg("10.0.0.6  New.lan", "10.0.0.5 nas.lan")
+		primary.AdLists[0].Groups = []int{1, 42, 0, 1}
+		primary.Clients = []pihole.ClientEntry{client("AA:BB:CC:DD:EE:FF", 1, 42, 1)}
 		replica.Groups = append(replica.Groups, grp(9, "local"), grp(8, "unused"))
 		replica.Domains[0].Groups = []int{9, 1, 0, 1}
 		replica.CNAMEs = cfg("B.lan, a.lan", "www.lan,nas.lan")
-		replica.AdLists = []pihole.AdList{{Address: "https://lists.example/a.txt", Groups: []int{9, 0, 9}}}
-		replica.Clients = []pihole.ClientEntry{{Client: "10.0.0.20", Groups: []int{9, 1}}}
+		replica.AdLists = append(replica.AdLists, adlist(allowList, "https://lists.example/a.txt", 9, 0, 9))
+		replica.AdLists[0].Groups = []int{9, 1}
+		replica.Clients = append(replica.Clients, client("10.0.0.20", 9, 1))
 		return primary, replica
 	}
 	primary, replica := inputs()

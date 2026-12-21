@@ -1,0 +1,305 @@
+package syncer_test
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aaldebs99/doppler/internal/config"
+	"github.com/aaldebs99/doppler/internal/pihole"
+	"github.com/aaldebs99/doppler/internal/syncer"
+)
+
+const (
+	listA    = "https://lists.example/a.txt"
+	listB    = "https://lists.example/b.txt"
+	addListA = "AddAdList block " + listA
+)
+
+// adListChange is a primary with one adlist its replica lacks.
+func adListChange() (primary, replica syncer.Snapshot) {
+	primary, replica = onlyDefault(), onlyDefault()
+	primary.AdLists = []pihole.AdList{adlist(blockList, listA, 0)}
+	return primary, replica
+}
+
+// callsFrom returns the calls from the first one named first on, or none if there is no such call.
+func callsFrom(calls []string, first string) []string {
+	i := slices.Index(calls, first)
+	if i < 0 {
+		return nil
+	}
+	return calls[i:]
+}
+
+// gravityOnChange is testConfig with gravity rebuilt after adlist changes.
+func gravityOnChange(replicas ...string) config.Config {
+	c := testConfig(replicas...)
+	c.Sync.AdLists.Gravity = config.GravityOnChange
+	return c
+}
+
+// Under onChange a replica whose adlists changed rebuilds gravity once, last: after the CNAME
+// phase and the wait for its API that follows an FTL restart. The next run has nothing to change
+// and leaves gravity alone.
+func TestRun_GravityOnChangeRunsOnceAfterAdListChange(t *testing.T) {
+	primary, replica := adListChange()
+	primary.CNAMEs = cfg("a.lan,t.lan")
+	_, r, fl := pair(primary, replica)
+	rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+	wantClean(t, rep)
+	wantStrings(t, "calls from the adlist write on", callsFrom(r.log(), addListA), []string{
+		addListA, cnameAddA + " restart=true", "FTLUptime", "RunGravity", "Logout",
+	})
+	got := only(t, rep)
+	if !got.GravityRan || !got.Restarted {
+		t.Errorf("GravityRan = %v, Restarted = %v; want true, true", got.GravityRan, got.Restarted)
+	}
+	wantStrings(t, "warnings", got.Warnings, nil)
+	wantCounts(t, got, map[syncer.Kind]syncer.Counts{syncer.KindAdLists: {Added: 1}, syncer.KindCNAMEs: {Added: 1}})
+
+	r.reset()
+	again, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+	wantClean(t, again)
+	wantStrings(t, "run 2 writes", r.writes(), nil)
+	if only(t, again).GravityRan {
+		t.Error("run 2: GravityRan = true, want false")
+	}
+}
+
+// Client and domain changes do not touch gravity's adlists, so they never rebuild it, and an
+// adlist the replica already has in the same form is no change either.
+func TestRun_GravityNotRunWithoutAdListChange(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(primary *syncer.Snapshot)
+		write  string
+	}{
+		{"client change", func(p *syncer.Snapshot) { p.Clients = []pihole.ClientEntry{client("10.0.0.20", 0)} }, "AddClient 10.0.0.20"},
+		{"domain change", func(p *syncer.Snapshot) { p.Domains = []pihole.Domain{dom(deny, exact, "ads.example", 0)} }, "AddDomain deny/exact ads.example"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			primary, replica := adListChange()
+			replica.AdLists = []pihole.AdList{adlist(blockList, listA, 0)}
+			tt.mutate(&primary)
+			_, r, fl := pair(primary, replica)
+			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+			wantClean(t, rep)
+			wantStrings(t, "writes", r.writes(), []string{tt.write})
+			got := only(t, rep)
+			wantStrings(t, "warnings", got.Warnings, nil)
+			if got.GravityRan {
+				t.Error("GravityRan = true, want false")
+			}
+		})
+	}
+}
+
+// Under never, nothing rebuilds gravity, so the replica keeps blocking from its old lists until
+// something does: a warning says how many adlist changes wait for that.
+func TestRun_GravityNeverWarns(t *testing.T) {
+	primary, replica := adListChange()
+	primary.AdLists = append(primary.AdLists, adlist(allowList, listB, 0))
+	replica.AdLists = []pihole.AdList{{Type: allowList, Address: listB, Comment: "old", Groups: []int{0}, Enabled: true}}
+	_, r, fl := pair(primary, replica)
+	c := testConfig(replicaURL)
+	if c.Sync.AdLists.Gravity != config.GravityNever {
+		t.Fatalf("default gravity = %q, want %q", c.Sync.AdLists.Gravity, config.GravityNever)
+	}
+	rep, _ := runOnce(t, c, fl)
+	wantClean(t, rep)
+	wantStrings(t, "writes", r.writes(), []string{addListA, "UpdateAdList allow " + listB})
+	got := only(t, rep)
+	wantStrings(t, "warnings", got.Warnings, []string{"2 adlist changes take effect at the next gravity run on " + replicaURL})
+	if got.GravityRan {
+		t.Error("GravityRan = true, want false")
+	}
+}
+
+// A gravity run already in progress will read the new adlists itself, so a 409 is a warning, not
+// a failed run.
+func TestRun_GravityAlreadyRunningWarns(t *testing.T) {
+	_, r, fl := pair(adListChange())
+	r.fail("RunGravity", apiError(http.StatusConflict, "Gravity is already running"))
+	rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+	wantClean(t, rep)
+	wantStrings(t, "writes", r.writes(), []string{addListA, "RunGravity"})
+	got := only(t, rep)
+	wantStrings(t, "warnings", got.Warnings, []string{"gravity already running on " + replicaURL + "; it will pick up the adlist changes"})
+	if got.GravityRan {
+		t.Error("GravityRan = true, want false")
+	}
+}
+
+// Any other gravity failure fails the run, and the run is not retried: a retry would start a second
+// rebuild.
+func TestRun_GravityFailureIsError(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"gravity failed line", &pihole.APIError{
+			Method: http.MethodPost, Path: "/api/action/gravity", Status: http.StatusOK, Key: "gravity_failed",
+			Message: "Gravity failed: unable to download https://lists.example/a.txt",
+		}},
+		{"server error", apiError(http.StatusInternalServerError, "Internal Server Error")},
+		{"network error", errBoom},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, r, fl := pair(adListChange())
+			r.fail("RunGravity", tt.err)
+			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+			got := only(t, rep)
+			wantStrings(t, "errors", got.Errors, []string{"gravity on " + replicaURL + ": " + tt.err.Error()})
+			if !rep.Failed || got.GravityRan {
+				t.Errorf("Failed = %v, GravityRan = %v; want true, false", rep.Failed, got.GravityRan)
+			}
+			if n := r.count("RunGravity"); n != 1 {
+				t.Errorf("gravity runs = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A dry run only logs the gravity run it would make, and never waits for the heavy-operation lock.
+func TestRun_GravityDryRunPlansOnly(t *testing.T) {
+	clientOnly := func() (primary, replica syncer.Snapshot) {
+		primary, replica = onlyDefault(), onlyDefault()
+		primary.Clients = []pihole.ClientEntry{client("10.0.0.20", 0)}
+		return primary, replica
+	}
+	for _, tt := range []struct {
+		name    string
+		pair    func() (syncer.Snapshot, syncer.Snapshot)
+		mode    config.GravityMode
+		planned bool
+	}{
+		{"onChange, adlist change", adListChange, config.GravityOnChange, true},
+		{"onChange, client change", clientOnly, config.GravityOnChange, false},
+		{"never, adlist change", adListChange, config.GravityNever, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, r, fl := pair(tt.pair())
+			c := testConfig(replicaURL)
+			c.DryRun, c.Sync.AdLists.Gravity = true, tt.mode
+			s, buf := newSyncer(c, fl)
+			release := s.HoldHeavyLock()
+			defer release()
+			done := make(chan syncer.Report, 1)
+			go func() { done <- s.Run(t.Context()) }()
+			var rep syncer.Report
+			select {
+			case rep = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the dry run waited for the heavy-operation lock")
+			}
+			wantClean(t, rep)
+			wantStrings(t, "writes", r.writes(), nil)
+			if only(t, rep).GravityRan {
+				t.Error("GravityRan = true, want false")
+			}
+			line := `msg="planned gravity" replica=` + replicaURL + ` planned=true`
+			if got := strings.Contains(buf.String(), line); got != tt.planned {
+				t.Errorf("logged %q: %v, want %v:\n%s", line, got, tt.planned, buf.String())
+			}
+		})
+	}
+}
+
+// Replicas rebuild gravity one at a time, and never while another replica restarts FTL: gravity
+// and restarts take the same lock.
+func TestRun_GravitySerialisedAcrossReplicas(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// replicas seeds the two replicas, which share the primary from adListChange plus a CNAME.
+		replicas func() (a, b syncer.Snapshot)
+		runs     [2]int
+	}{
+		{name: "two gravity runs", runs: [2]int{1, 1}, replicas: func() (a, b syncer.Snapshot) {
+			_, a = adListChange()
+			a.CNAMEs = cfg("a.lan,t.lan")
+			return a, a
+		}},
+		{name: "a gravity run and an FTL restart", runs: [2]int{0, 1}, replicas: func() (a, b syncer.Snapshot) {
+			// a only needs the CNAME, which restarts FTL; b only the adlist, which runs gravity.
+			_, a = adListChange()
+			a.AdLists = []pihole.AdList{adlist(blockList, listA, 0)}
+			_, b = adListChange()
+			b.CNAMEs = cfg("a.lan,t.lan")
+			return a, b
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			primary, _ := adListChange()
+			primary.CNAMEs = cfg("a.lan,t.lan")
+			a, b := tt.replicas()
+			w := &overlap{}
+			fakes := []*fake{newFake(a), newFake(b)}
+			for _, f := range fakes {
+				// Restarts and gravity runs count in one window, so any overlap of the two shows.
+				f.window, f.gravityWindow, f.gravityHold = w, w, 50*time.Millisecond
+				f.setRestartShape(0, 3)
+			}
+			fl := newFleet(map[string]*fake{primaryURL: newFake(primary), replicaURL: fakes[0], otherURL: fakes[1]})
+			s, _ := newSyncer(gravityOnChange(replicaURL, otherURL), fl)
+			s.SetReadyWait(5*time.Millisecond, 5*time.Second)
+			rep := s.Run(t.Context())
+			wantClean(t, rep)
+			for i, f := range fakes {
+				if n := f.count("RunGravity"); n != tt.runs[i] {
+					t.Errorf("replica %d: %d gravity run(s), want %d", i, n, tt.runs[i])
+				}
+			}
+			if n := w.peak(); n != 1 {
+				t.Errorf("at most %d replicas were in a gravity run or an FTL restart at once, want 1", n)
+			}
+		})
+	}
+}
+
+// Gravity runs when an adlist write went through or may have: one whose outcome is unknown (no
+// 4xx refusal) may have been saved, as for CNAMEs. A write that fails after an adlist write went
+// through does not undo it, so gravity still runs. A refused adlist write, or a failure before any
+// adlist write, changed no adlist, so nothing runs.
+func TestRun_GravityAfterUnknownOutcomeAdListWrite(t *testing.T) {
+	const (
+		addClient = "AddClient 10.0.0.20"
+		listWrite = "adlists add block " + listA
+	)
+	for _, tt := range []struct {
+		name string
+		fail string
+		err  error
+		// write names the failed write in the replica's one error.
+		write   string
+		gravity bool
+	}{
+		{"adlist add, network error", addListA, errBoom, listWrite, true},
+		{"adlist add, 503", addListA, apiError(http.StatusServiceUnavailable, "busy"), listWrite, true},
+		{"adlist add, refused", addListA, apiError(http.StatusBadRequest, "Invalid address"), listWrite, false},
+		{"later client write fails", addClient, apiError(http.StatusBadRequest, "Invalid client"), "clients add 10.0.0.20", true},
+		{"earlier group write fails", "AddGroup kids", apiError(http.StatusBadRequest, "Invalid name"), "groups add kids", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			primary, replica := adListChange()
+			primary.Groups = append(primary.Groups, grp(1, "kids"))
+			primary.Clients = []pihole.ClientEntry{client("10.0.0.20", 0)}
+			_, r, fl := pair(primary, replica)
+			r.fail(tt.fail, tt.err)
+			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+			got := only(t, rep)
+			if len(got.Errors) != 1 || !strings.HasPrefix(got.Errors[0], tt.write+" on "+replicaURL+": ") {
+				t.Errorf("errors = %q, want only the failed write %q", got.Errors, tt.write)
+			}
+			want := 0
+			if tt.gravity {
+				want = 1
+			}
+			if n := r.count("RunGravity"); n != want || got.GravityRan != tt.gravity {
+				t.Errorf("gravity runs = %d, GravityRan = %v; want %d, %v", n, got.GravityRan, want, tt.gravity)
+			}
+		})
+	}
+}

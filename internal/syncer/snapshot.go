@@ -12,8 +12,8 @@ type Snapshot struct {
 	Hosts    pihole.ConfigArray
 	CNAMEs   pihole.ConfigArray
 	ReadOnly bool
-	AdLists  []pihole.AdList      // replica only
-	Clients  []pihole.ClientEntry // replica only
+	AdLists  []pihole.AdList
+	Clients  []pihole.ClientEntry
 }
 
 // GroupItem is a group as compared across instances: by name, never by ID.
@@ -34,6 +34,25 @@ type DomainItem struct {
 	Groups  []string
 }
 
+// AdListItem is an adlist as compared across instances. Groups holds the sorted, de-duplicated
+// names of its groups, as for DomainItem.
+type AdListItem struct {
+	Type    pihole.AdListType
+	Address string
+	Comment string
+	Enabled bool
+	Groups  []string
+}
+
+// ClientItem is a client as compared across instances. Client is the identifier exactly as read
+// (an IP, a CIDR, a MAC, a hostname or an interface); Groups holds the sorted, de-duplicated names
+// of its groups, as for DomainItem.
+type ClientItem struct {
+	Client  string
+	Comment string
+	Groups  []string
+}
+
 // ConfigEntry is one dns.hosts or dns.cnameRecords entry. Raw is the exact string as read, which
 // is what a delete on the replica or an add from the primary must send; Key is its normalised form.
 type ConfigEntry struct {
@@ -42,7 +61,8 @@ type ConfigEntry struct {
 }
 
 // KeptGroup is a replica-only group that prune left in place because the replica still uses it,
-// with the number of adlists, clients and surviving domains that reference it.
+// with the number of adlists, clients and domains that still reference it once the plan is
+// applied (as they are now, for a kind that is not synced).
 type KeptGroup struct {
 	Name    string `json:"name"`
 	AdLists int    `json:"adLists"`
@@ -64,6 +84,8 @@ type PlanOptions struct {
 type ReplicaPlan struct {
 	Groups  diff.Plan[GroupItem]
 	Domains diff.Plan[DomainItem]
+	AdLists diff.Plan[AdListItem]
+	Clients diff.Plan[ClientItem]
 	Hosts   diff.Plan[ConfigEntry]
 	CNAMEs  diff.Plan[ConfigEntry]
 	// Kept lists the replica-only groups that prune kept because they are still referenced,
@@ -80,5 +102,6 @@ type ReplicaPlan struct {
 // Empty reports whether the plan makes no writes. Warnings, kept groups, guards and skipped kinds
 // are not writes.
 func (p ReplicaPlan) Empty() bool {
-	return p.Groups.Empty() && p.Domains.Empty() && p.Hosts.Empty() && p.CNAMEs.Empty()
+	return p.Groups.Empty() && p.Domains.Empty() && p.AdLists.Empty() && p.Clients.Empty() &&
+		p.Hosts.Empty() && p.CNAMEs.Empty()
 }

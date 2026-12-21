@@ -53,11 +53,7 @@ func groupKey(g GroupItem) string { return g.Name }
 
 func sameGroup(a, b GroupItem) bool { return a == b }
 
-func domainKeyOf(t pihole.ListType, k pihole.MatchKind, domain string) string {
-	return string(t) + "|" + string(k) + "|" + domain
-}
-
-func domainKey(d DomainItem) string { return domainKeyOf(d.Type, d.Kind, d.Domain) }
+func domainKey(d DomainItem) string { return string(d.Type) + "|" + string(d.Kind) + "|" + d.Domain }
 
 func sameDomain(a, b DomainItem) bool {
 	return a.Type == b.Type && a.Kind == b.Kind && a.Domain == b.Domain &&
@@ -66,6 +62,30 @@ func sameDomain(a, b DomainItem) bool {
 
 func domainItem(d pihole.Domain, groups []string) DomainItem {
 	return DomainItem{Type: d.Type, Kind: d.Kind, Domain: d.Domain, Comment: d.Comment, Enabled: d.Enabled, Groups: groups}
+}
+
+func adListKey(a AdListItem) string { return string(a.Type) + "|" + a.Address }
+
+// sameAdList compares what an adlist update changes; the type and the exact address are its key.
+func sameAdList(a, b AdListItem) bool {
+	return a.Comment == b.Comment && a.Enabled == b.Enabled && slices.Equal(a.Groups, b.Groups)
+}
+
+func adListItem(l pihole.AdList, groups []string) AdListItem {
+	return AdListItem{Type: l.Type, Address: l.Address, Comment: l.Comment, Enabled: l.Enabled, Groups: groups}
+}
+
+// clientKey ignores case: Pi-hole stores a client's identifier as it was given, so the same MAC or
+// hostname may be spelled differently on each instance.
+func clientKey(c ClientItem) string { return strings.ToLower(c.Client) }
+
+// sameClient compares what a client update changes; the identifier, up to case, is its key.
+func sameClient(a, b ClientItem) bool {
+	return a.Comment == b.Comment && slices.Equal(a.Groups, b.Groups)
+}
+
+func clientItem(c pihole.ClientEntry, groups []string) ClientItem {
+	return ClientItem{Client: c.Client, Comment: c.Comment, Groups: groups}
 }
 
 // groupNamesByID maps each group's ID to its name.

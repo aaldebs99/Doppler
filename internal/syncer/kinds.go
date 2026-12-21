@@ -13,10 +13,12 @@ const (
 	KindDomains Kind = "domains"
 	KindHosts   Kind = "dnsHosts"
 	KindCNAMEs  Kind = "cnames"
+	KindAdLists Kind = "adlists"
+	KindClients Kind = "clients"
 )
 
-// AllKinds lists every kind, groups first because domains refer to them.
-var AllKinds = []Kind{KindGroups, KindDomains, KindHosts, KindCNAMEs}
+// AllKinds lists every kind, groups first because domains, adlists and clients refer to them.
+var AllKinds = []Kind{KindGroups, KindDomains, KindHosts, KindCNAMEs, KindAdLists, KindClients}
 
 // skipReadOnly is the Skipped reason for both config kinds on a replica with misc.readOnly set.
 const skipReadOnly = "read-only: misc.readOnly is true"

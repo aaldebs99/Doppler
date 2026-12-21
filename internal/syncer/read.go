@@ -14,35 +14,39 @@ const logoutTimeout = 5 * time.Second
 
 // reads selects what to read from one Pi-hole: only what the enabled kinds need.
 type reads struct {
-	groups, domains, hosts, cnames, readOnly bool
-	// usage reads the adlists and clients that keep a replica-only group from being pruned.
-	usage bool
+	groups, domains, adLists, clients, hosts, cnames, readOnly bool
 }
 
-// primaryReads is what the plan needs from the primary. Domains name their groups by ID, so
-// syncing domains needs the groups too.
+// lists says whether any kind whose entries name their groups by ID is enabled: those need the
+// groups too.
+func lists(k map[Kind]bool) bool { return k[KindDomains] || k[KindAdLists] || k[KindClients] }
+
+// primaryReads is what the plan needs from the primary.
 func primaryReads(opts PlanOptions) reads {
 	k := opts.Kinds
 	return reads{
-		groups:  k[KindGroups] || k[KindDomains],
+		groups:  k[KindGroups] || lists(k),
 		domains: k[KindDomains],
+		adLists: k[KindAdLists],
+		clients: k[KindClients],
 		hosts:   k[KindHosts],
 		cnames:  k[KindCNAMEs],
 	}
 }
 
 // replicaReads is what the plan needs from a replica. Pruning groups needs everything that may
-// still use a group: domains, adlists and clients.
+// still use a group, synced or not: domains, adlists and clients.
 func replicaReads(opts PlanOptions) reads {
 	k := opts.Kinds
 	protect := k[KindGroups] && opts.Prune
 	return reads{
-		groups:   k[KindGroups] || k[KindDomains],
+		groups:   k[KindGroups] || lists(k),
 		domains:  k[KindDomains] || protect,
+		adLists:  k[KindAdLists] || protect,
+		clients:  k[KindClients] || protect,
 		hosts:    k[KindHosts],
 		cnames:   k[KindCNAMEs],
 		readOnly: k[KindHosts] || k[KindCNAMEs],
-		usage:    protect,
 	}
 }
 
@@ -62,8 +66,8 @@ func readSnapshot(ctx context.Context, c Client, rs reads, url string) (Snapshot
 			return err
 		}},
 		{"misc.readOnly", rs.readOnly, func() (err error) { s.ReadOnly, err = c.ConfigReadOnly(ctx); return err }},
-		{"adlists", rs.usage, func() (err error) { s.AdLists, err = c.AdLists(ctx); return err }},
-		{"clients", rs.usage, func() (err error) { s.Clients, err = c.Clients(ctx); return err }},
+		{"adlists", rs.adLists, func() (err error) { s.AdLists, err = c.AdLists(ctx); return err }},
+		{"clients", rs.clients, func() (err error) { s.Clients, err = c.Clients(ctx); return err }},
 	}
 	for _, step := range steps {
 		if !step.on {

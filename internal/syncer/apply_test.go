@@ -10,8 +10,9 @@ import (
 )
 
 // mixed returns a primary and a replica that differ in every phase of the write order: a group
-// to add, one to update and one to delete, a domain to add, update and delete, and a host and a
-// CNAME to replace.
+// to add, one to update and one to delete, an adlist, a client and a domain to add, update and
+// delete each, and a host and a CNAME to replace. The client to update is written in another case
+// on the replica.
 func mixed() (primary, replica syncer.Snapshot) {
 	primary = syncer.Snapshot{
 		Groups: []pihole.Group{grp(0, "Default"), grp(1, "kids"), {ID: 2, Name: "staff", Comment: "teachers", Enabled: true}},
@@ -19,12 +20,19 @@ func mixed() (primary, replica syncer.Snapshot) {
 			dom(deny, exact, "ads.example", 1),
 			{Type: allow, Kind: exact, Domain: "ok.example", Comment: "fine", Groups: []int{0}, Enabled: true},
 		},
-		Hosts:  cfg("10.0.0.5 nas.lan"),
-		CNAMEs: cfg("www.lan,nas.lan"),
+		AdLists: []pihole.AdList{
+			adlist(blockList, "https://lists.example/ads.txt", 1),
+			{Type: allowList, Address: "https://lists.example/ok.txt", Comment: "fine", Groups: []int{0}, Enabled: true},
+		},
+		Clients: []pihole.ClientEntry{client("10.0.0.30", 1), {Client: "AA:BB:CC:DD:EE:FF", Comment: "laptop", Groups: []int{0}}},
+		Hosts:   cfg("10.0.0.5 nas.lan"),
+		CNAMEs:  cfg("www.lan,nas.lan"),
 	}
 	replica = syncer.Snapshot{
 		Groups:  []pihole.Group{grp(0, "Default"), grp(3, "staff"), grp(4, "legacy")},
 		Domains: []pihole.Domain{dom(allow, exact, "ok.example", 0), dom(deny, exact, "old.example", 4)},
+		AdLists: []pihole.AdList{adlist(allowList, "https://lists.example/ok.txt", 0), adlist(blockList, "https://lists.example/old.txt", 4)},
+		Clients: []pihole.ClientEntry{client("aa:bb:cc:dd:ee:ff", 0), client("10.0.0.99", 4)},
 		Hosts:   cfg("10.0.0.9 old.lan"),
 		CNAMEs:  cfg("old.lan,nas.lan"),
 	}
@@ -32,12 +40,19 @@ func mixed() (primary, replica syncer.Snapshot) {
 }
 
 // mixedWrites are the writes that bring mixed's replica in line, in the order they must be sent.
+// The client update names the replica's entry by the replica's own spelling.
 var mixedWrites = []string{
 	"AddGroup kids",
 	"UpdateGroup staff",
+	"AddAdList block https://lists.example/ads.txt",
+	"UpdateAdList allow https://lists.example/ok.txt",
+	"AddClient 10.0.0.30",
+	"UpdateClient aa:bb:cc:dd:ee:ff",
 	"AddDomain deny/exact ads.example",
 	"UpdateDomain allow/exact ok.example",
 	"DeleteDomain deny/exact old.example",
+	"DeleteAdList block https://lists.example/old.txt",
+	"DeleteClient 10.0.0.99",
 	"DeleteGroup legacy",
 	"DeleteConfigItem dns/hosts 10.0.0.9 old.lan restart=false",
 	"AddConfigItem dns/hosts 10.0.0.5 nas.lan restart=false",
@@ -49,6 +64,8 @@ var mixedWrites = []string{
 var mixedCounts = map[syncer.Kind]syncer.Counts{
 	syncer.KindGroups:  {Added: 1, Updated: 1, Deleted: 1},
 	syncer.KindDomains: {Added: 1, Updated: 1, Deleted: 1},
+	syncer.KindAdLists: {Added: 1, Updated: 1, Deleted: 1},
+	syncer.KindClients: {Added: 1, Updated: 1, Deleted: 1},
 	syncer.KindHosts:   {Added: 1, Deleted: 1},
 	syncer.KindCNAMEs:  {Added: 1, Deleted: 1},
 }
@@ -61,7 +78,8 @@ func TestRun_WriteOrder(t *testing.T) {
 		"Login", "Version", "Groups", "Domains", "ConfigArray dns/hosts", "ConfigArray dns/cnameRecords",
 		"ConfigReadOnly", "AdLists", "Clients",
 	}
-	// The groups are read again after the group adds, for the new IDs the domain writes need. After
+	// The groups are read again after the group adds, for the new IDs the adlist, client and domain
+	// writes need. After
 	// the restart, the uptime says the restarted FTL answers, and only then does the session end.
 	want := slices.Concat(reads, mixedWrites[:2], []string{"Groups"}, mixedWrites[2:], []string{"FTLUptime", "Logout"})
 	wantStrings(t, "replica calls", r.log(), want)
@@ -99,6 +117,40 @@ func TestRun_DomainGroupsMappedToReplicaIDs(t *testing.T) {
 	}
 	if n := r.count("Groups"); n != 2 {
 		t.Errorf("group reads = %d, want 2 (snapshot, then after the add)", n)
+	}
+}
+
+func TestRun_AdListAndClientWritesUseReplicaGroupIDs(t *testing.T) {
+	primary := syncer.Snapshot{
+		Groups:  []pihole.Group{grp(0, "Default"), grp(1, "kids")},
+		AdLists: []pihole.AdList{adlist(blockList, "https://lists.example/ads.txt", 1), adlist(allowList, "https://lists.example/ok.txt", 0, 1)},
+		Clients: []pihole.ClientEntry{client("10.0.0.20", 1), client("AA:BB:CC:DD:EE:FF", 0, 1)},
+	}
+	// On the replica, ID 1 is a different group: a primary ID passed through would land there.
+	replica := syncer.Snapshot{
+		Groups:  []pihole.Group{grp(0, "Default"), grp(1, "other")},
+		AdLists: []pihole.AdList{adlist(allowList, "https://lists.example/ok.txt", 0)},
+		Clients: []pihole.ClientEntry{client("aa:bb:cc:dd:ee:ff", 0)},
+	}
+	_, r, fl := pair(primary, replica)
+	c := testConfig(replicaURL)
+	c.Prune.Enabled = false
+	rep, _ := runOnce(t, c, fl)
+	wantClean(t, rep)
+	wantLists := map[string][]int{"https://lists.example/ads.txt": {firstNewID}, "https://lists.example/ok.txt": {0, firstNewID}}
+	for _, l := range r.adLists {
+		if groups := slices.Sorted(slices.Values(l.Groups)); !slices.Equal(groups, wantLists[l.Address]) {
+			t.Errorf("replica adlist %s groups = %v, want %v", l.Address, groups, wantLists[l.Address])
+		}
+	}
+	wantClients := map[string][]int{"10.0.0.20": {firstNewID}, "aa:bb:cc:dd:ee:ff": {0, firstNewID}}
+	for _, cl := range r.clients {
+		if groups := slices.Sorted(slices.Values(cl.Groups)); !slices.Equal(groups, wantClients[cl.Client]) {
+			t.Errorf("replica client %s groups = %v, want %v", cl.Client, groups, wantClients[cl.Client])
+		}
+	}
+	if len(r.adLists) != len(wantLists) || len(r.clients) != len(wantClients) {
+		t.Errorf("replica has %d adlists and %d clients, want %d and %d", len(r.adLists), len(r.clients), len(wantLists), len(wantClients))
 	}
 }
 
@@ -251,19 +303,28 @@ func TestRun_EnvPinnedSkips(t *testing.T) {
 }
 
 func TestRun_MissingReplicaGroupFailsDomainWrite(t *testing.T) {
-	primary := syncer.Snapshot{
-		Groups:  []pihole.Group{grp(0, "Default"), grp(1, "kids")},
-		Domains: []pihole.Domain{dom(deny, exact, "ads.example", 1)},
-		Hosts:   cfg("10.0.0.1 a.lan"),
+	for _, tt := range []struct {
+		name string
+		set  func(*syncer.Snapshot)
+		want string
+	}{
+		{"domain", func(s *syncer.Snapshot) { s.Domains = []pihole.Domain{dom(deny, exact, "ads.example", 1)} }, "domains add deny/exact ads.example"},
+		{"adlist", func(s *syncer.Snapshot) {
+			s.AdLists = []pihole.AdList{adlist(blockList, "https://lists.example/a.txt", 1)}
+		}, "adlists add block https://lists.example/a.txt"},
+		{"client", func(s *syncer.Snapshot) { s.Clients = []pihole.ClientEntry{client("10.0.0.20", 1)} }, "clients add 10.0.0.20"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			primary := syncer.Snapshot{Groups: []pihole.Group{grp(0, "Default"), grp(1, "kids")}, Hosts: cfg("10.0.0.1 a.lan")}
+			tt.set(&primary)
+			_, r, fl := pair(primary, onlyDefault())
+			// The group add "succeeds" without creating anything, so the re-read still lacks kids.
+			r.fail("AddGroup kids", nil)
+			rep, _ := runOnce(t, testConfig(replicaURL), fl)
+			got := only(t, rep)
+			wantStrings(t, "errors", got.Errors, []string{tt.want + ` on ` + replicaURL + `: group "kids" does not exist on the replica`})
+			// The failed write stops the replica: the host is never written.
+			wantStrings(t, "writes", r.writes(), []string{"AddGroup kids"})
+		})
 	}
-	_, r, fl := pair(primary, onlyDefault())
-	// The group add "succeeds" without creating anything, so the re-read still lacks kids.
-	r.fail("AddGroup kids", nil)
-	rep, _ := runOnce(t, testConfig(replicaURL), fl)
-	got := only(t, rep)
-	wantStrings(t, "errors", got.Errors, []string{
-		`domains add deny/exact ads.example on ` + replicaURL + `: group "kids" does not exist on the replica`,
-	})
-	// The failed domain write stops the replica: the host is never written.
-	wantStrings(t, "writes", r.writes(), []string{"AddGroup kids"})
 }

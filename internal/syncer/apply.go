@@ -57,26 +57,35 @@ type write struct {
 
 // writeSet is a plan's writes, grouped by the phases of the write order.
 type writeSet struct {
-	groups       []write // adds, then updates
-	domains      []write // adds, updates, then deletes
-	groupDeletes []write // after the domains, so no domain is left pointing at a deleted group
-	hosts        []write // deletes, then adds, so a changed entry never collides with itself
-	cnames       []write // the same; the last one may restart FTL
+	groups        []write // adds, then updates, so that every group an entry needs exists
+	adLists       []write // adds, then updates
+	clients       []write // adds, then updates
+	domains       []write // adds, updates, then deletes
+	adListDeletes []write
+	clientDeletes []write
+	groupDeletes  []write // after the lists, so no entry is left pointing at a deleted group
+	hosts         []write // deletes, then adds, so a changed entry never collides with itself
+	cnames        []write // the same; the last one may restart FTL
 }
 
 // all is every write, in the order they are sent.
 func (ws writeSet) all() []write {
-	return slices.Concat(ws.groups, ws.domains, ws.groupDeletes, ws.hosts, ws.cnames)
+	return slices.Concat(ws.groups, ws.adLists, ws.clients, ws.domains, ws.adListDeletes, ws.clientDeletes,
+		ws.groupDeletes, ws.hosts, ws.cnames)
 }
 
 // schedule turns a plan into its writes.
 func schedule(p ReplicaPlan, mode config.OnChange) writeSet {
 	return writeSet{
-		groups:       groupWrites(p.Groups),
-		domains:      domainWrites(p.Domains),
-		groupDeletes: groupDeletes(p.Groups.Deletes),
-		hosts:        configWrites(KindHosts, pihole.PathDNSHosts, p.Hosts, restartNever),
-		cnames:       configWrites(KindCNAMEs, pihole.PathCNAMERecords, p.CNAMEs, cnamePolicy(mode)),
+		groups:        groupWrites(p.Groups),
+		adLists:       adListWrites.upserts(p.AdLists),
+		clients:       clientWrites.upserts(p.Clients),
+		domains:       slices.Concat(domainWrites.upserts(p.Domains), domainWrites.deletes(p.Domains.Deletes)),
+		adListDeletes: adListWrites.deletes(p.AdLists.Deletes),
+		clientDeletes: clientWrites.deletes(p.Clients.Deletes),
+		groupDeletes:  groupDeletes(p.Groups.Deletes),
+		hosts:         configWrites(KindHosts, pihole.PathDNSHosts, p.Hosts, restartNever),
+		cnames:        configWrites(KindCNAMEs, pihole.PathCNAMERecords, p.CNAMEs, cnamePolicy(mode)),
 	}
 }
 
@@ -104,36 +113,6 @@ func groupDeletes(deletes []GroupItem) []write {
 	for _, g := range deletes {
 		ws = append(ws, write{kind: KindGroups, verb: verbDelete, item: g.Name, send: func(ctx context.Context, r *replicaRun) error {
 			return r.c.DeleteGroup(ctx, g.Name)
-		}})
-	}
-	return ws
-}
-
-func domainName(d DomainItem) string { return fmt.Sprintf("%s/%s %s", d.Type, d.Kind, d.Domain) }
-
-func domainWrites(p diff.Plan[DomainItem]) []write {
-	ws := make([]write, 0, p.Len())
-	for _, d := range p.Adds {
-		ws = append(ws, write{kind: KindDomains, verb: verbAdd, item: domainName(d), send: func(ctx context.Context, r *replicaRun) error {
-			in, err := r.domainInput(d)
-			if err != nil {
-				return err
-			}
-			return r.c.AddDomain(ctx, in)
-		}})
-	}
-	for _, u := range p.Updates {
-		ws = append(ws, write{kind: KindDomains, verb: verbUpdate, item: domainName(u.New), send: func(ctx context.Context, r *replicaRun) error {
-			in, err := r.domainInput(u.New)
-			if err != nil {
-				return err
-			}
-			return r.c.UpdateDomain(ctx, in)
-		}})
-	}
-	for _, d := range p.Deletes {
-		ws = append(ws, write{kind: KindDomains, verb: verbDelete, item: domainName(d), send: func(ctx context.Context, r *replicaRun) error {
-			return r.c.DeleteDomain(ctx, d.Type, d.Kind, d.Domain)
 		}})
 	}
 	return ws
@@ -171,17 +150,23 @@ func configWrites(kind Kind, path pihole.ConfigPath, p diff.Plan[ConfigEntry], p
 	return ws
 }
 
-// apply sends the writes in the fixed order. The first failing write stops the replica, apart
-// from a config kind the replica refuses to change, which only skips the rest of that kind.
+// apply sends the writes in the fixed order, then settles gravity. The first failing write stops
+// the replica, apart from a config kind the replica refuses to change, which only skips the rest of
+// that kind.
 func (r *replicaRun) apply(ctx context.Context, ws writeSet) {
 	r.run(ctx, ws.groups)
 	if r.rep.Counts[KindGroups].Added > 0 {
 		r.refreshGroupIDs(ctx)
 	}
+	listUpserts := r.run(ctx, ws.adLists)
+	r.run(ctx, ws.clients)
 	r.run(ctx, ws.domains)
+	listDeletes := r.run(ctx, ws.adListDeletes)
+	r.run(ctx, ws.clientDeletes)
 	r.run(ctx, ws.groupDeletes)
 	r.run(ctx, ws.hosts)
 	r.cnames(ctx, ws.cnames)
+	r.gravity(ctx, listUpserts, listDeletes)
 }
 
 // outcome is how a sequence of writes ended.
@@ -251,17 +236,4 @@ func groupIDsByName(groups []pihole.Group) map[string]int {
 		ids[g.Name] = g.ID
 	}
 	return ids
-}
-
-// domainInput is d with its group names turned into the replica's group IDs.
-func (r *replicaRun) domainInput(d DomainItem) (pihole.DomainInput, error) {
-	ids := make([]int, 0, len(d.Groups))
-	for _, name := range d.Groups {
-		id, ok := r.groupIDs[name]
-		if !ok {
-			return pihole.DomainInput{}, fmt.Errorf("group %q does not exist on the replica", name)
-		}
-		ids = append(ids, id)
-	}
-	return pihole.DomainInput{Domain: d.Domain, Type: d.Type, Kind: d.Kind, Comment: d.Comment, Groups: ids, Enabled: d.Enabled}, nil
 }

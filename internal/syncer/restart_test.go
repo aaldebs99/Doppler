@@ -15,9 +15,9 @@ const otherURL = "http://other.test"
 // twoReplicas is a Syncer over a primary and two replicas that each need cnamePair's three CNAME
 // writes. The replicas share one restart window, and after a restart each one's FTL is down for
 // three uptime reads.
-func twoReplicas() (*syncer.Syncer, []*fake, *restartWindow) {
+func twoReplicas() (*syncer.Syncer, []*fake, *overlap) {
 	primary, replica := cnamePair()
-	w := &restartWindow{}
+	w := &overlap{}
 	fakes := []*fake{newFake(replica), newFake(replica)}
 	for _, f := range fakes {
 		f.window = w
@@ -29,8 +29,9 @@ func twoReplicas() (*syncer.Syncer, []*fake, *restartWindow) {
 	return s, fakes, w
 }
 
-// Replicas restart FTL one at a time: each holds the restart lock from before its first CNAME
-// write (or its pending-restart retry) until its API answers again, whichever way the restart came.
+// Replicas restart FTL one at a time: each holds the heavy-operation lock from before its first
+// CNAME write (or its pending-restart retry) until its API answers again, whichever way the
+// restart came.
 func TestRun_RestartsSerialisedAcrossReplicas(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -128,13 +129,13 @@ func TestRun_SessionDroppedByRestartCountsAsBack(t *testing.T) {
 	}
 }
 
-// A dry run makes no restart, so it never waits for the restart lock.
+// A dry run makes no restart, so it never waits for the heavy-operation lock.
 func TestRun_DryRunNeverTakesRestartLock(t *testing.T) {
 	_, _, fl := pair(cnamePair())
 	c := testConfig(replicaURL)
 	c.DryRun = true
 	s, _ := newSyncer(c, fl)
-	release := s.HoldRestartLock()
+	release := s.HoldHeavyLock()
 	defer release()
 	done := make(chan syncer.Report, 1)
 	go func() { done <- s.Run(t.Context()) }()
@@ -142,7 +143,7 @@ func TestRun_DryRunNeverTakesRestartLock(t *testing.T) {
 	case rep := <-done:
 		wantClean(t, rep)
 	case <-time.After(5 * time.Second):
-		t.Fatal("the dry run waited for the restart lock")
+		t.Fatal("the dry run waited for the heavy-operation lock")
 	}
 }
 

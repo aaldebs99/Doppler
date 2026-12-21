@@ -11,19 +11,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aaldebs99/doppler/internal/pihole"
+	"github.com/aaldebs99/doppler/internal/config"
 	"github.com/aaldebs99/doppler/internal/syncer"
 )
 
 func TestRun_NoOpMakesZeroWrites(t *testing.T) {
-	_, r, fl := pair(fixture(), fixture())
-	rep, logs := runOnce(t, testConfig(replicaURL), fl)
+	primary, replica := fixture(), fixture()
+	if len(primary.AdLists) == 0 || len(primary.Clients) == 0 {
+		t.Fatal("the fixture must hold adlists and clients")
+	}
+	// The replica spells the client's MAC in upper case, which is the same client.
+	replica.Clients[0].Client = strings.ToUpper(replica.Clients[0].Client)
+	_, r, fl := pair(primary, replica)
+	c := testConfig(replicaURL)
+	c.Sync.AdLists.Gravity = config.GravityOnChange
+	rep, logs := runOnce(t, c, fl)
 	wantClean(t, rep)
 	wantStrings(t, "writes", r.writes(), nil)
 	got := only(t, rep)
 	wantCounts(t, got, nil)
-	if rep.Writes() != 0 || got.Restarted {
-		t.Errorf("Writes() = %d, Restarted = %v; want 0, false", rep.Writes(), got.Restarted)
+	if rep.Writes() != 0 || got.Restarted || got.GravityRan {
+		t.Errorf("Writes() = %d, Restarted = %v, GravityRan = %v; want 0, false, false", rep.Writes(), got.Restarted, got.GravityRan)
 	}
 	if !strings.Contains(logs, `msg="no changes" replica=`+replicaURL) {
 		t.Errorf("no summary line saying no changes:\n%s", logs)
@@ -143,7 +151,11 @@ func TestRun_UnparsableVersionWarnsAndContinues(t *testing.T) {
 	r.version = "vDev-1a2b3c4"
 	rep, _ := runOnce(t, testConfig(replicaURL), fl)
 	wantClean(t, rep)
-	wantStrings(t, "warnings", only(t, rep).Warnings, []string{`could not parse FTL version "vDev-1a2b3c4"; assuming >= 6.3`})
+	// The run goes on to the end, gravity's deferral warning included.
+	wantStrings(t, "warnings", only(t, rep).Warnings, []string{
+		`could not parse FTL version "vDev-1a2b3c4"; assuming >= 6.3`,
+		"3 adlist changes take effect at the next gravity run on " + replicaURL,
+	})
 	wantStrings(t, "writes", r.writes(), mixedWrites)
 }
 
@@ -168,6 +180,7 @@ func TestRun_ReadsOnlyWhatKindsNeed(t *testing.T) {
 	for _, tt := range []struct {
 		name                  string
 		groups, domains, cnms bool
+		adlists, clients      bool
 		prune                 bool
 		primary, replica      []string
 	}{
@@ -187,11 +200,23 @@ func TestRun_ReadsOnlyWhatKindsNeed(t *testing.T) {
 			replica: []string{"Groups", "Domains", "AdLists", "Clients"},
 		},
 		{name: "groups without prune", groups: true, primary: []string{"Groups"}, replica: []string{"Groups"}},
+		{
+			// Adlists and clients name their groups by ID, so they need the groups on both sides.
+			name: "adlists only", adlists: true, prune: true,
+			primary: []string{"Groups", "AdLists"},
+			replica: []string{"Groups", "AdLists"},
+		},
+		{
+			name: "clients only", clients: true, prune: true,
+			primary: []string{"Groups", "Clients"},
+			replica: []string{"Groups", "Clients"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, r, fl := pair(fixture(), fixture())
 			c := testConfig(replicaURL)
 			c.Sync.Groups, c.Sync.Domains, c.Sync.DNSHosts, c.Sync.CNAMEs.Enabled = tt.groups, tt.domains, false, tt.cnms
+			c.Sync.AdLists.Enabled, c.Sync.Clients = tt.adlists, tt.clients
 			c.Prune.Enabled = tt.prune
 			rep, _ := runOnce(t, c, fl)
 			wantClean(t, rep)
@@ -290,12 +315,12 @@ func field(t *testing.T, raw json.RawMessage, name string) json.RawMessage {
 }
 
 func TestReport_JSONShape(t *testing.T) {
-	primary, replica := mixed()
-	// A replica-only group an adlist uses, so that the report keeps one.
-	replica.Groups = append(replica.Groups, grp(5, "local"))
-	replica.AdLists = []pihole.AdList{{Address: "https://lists.example/ads.txt", Groups: []int{5}}}
-	_, _, fl := pair(primary, replica)
-	rep, _ := runOnce(t, testConfig(replicaURL), fl)
+	// With clients not synced, the replica's own client keeps its group legacy, so that the report
+	// keeps one.
+	_, _, fl := pair(mixed())
+	c := testConfig(replicaURL)
+	c.Sync.Clients = false
+	rep, _ := runOnce(t, c, fl)
 	raw, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)
@@ -306,9 +331,9 @@ func TestReport_JSONShape(t *testing.T) {
 	wantStrings(t, "report keys", jsonKeys(t, raw), []string{"dryRun", "failed", "finished", "replicas", "started"})
 	r := firstOf(t, field(t, raw, "replicas"))
 	wantStrings(t, "replica keys", jsonKeys(t, r), []string{
-		"counts", "errors", "guarded", "kept", "restartPending", "restarted", "skipped", "url", "warnings",
+		"counts", "errors", "gravityRan", "guarded", "kept", "restartPending", "restarted", "skipped", "url", "warnings",
 	})
-	wantStrings(t, "counts kinds", jsonKeys(t, field(t, r, "counts")), []string{"cnames", "dnsHosts", "domains", "groups"})
+	wantStrings(t, "counts kinds", jsonKeys(t, field(t, r, "counts")), []string{"adlists", "cnames", "dnsHosts", "domains", "groups"})
 	wantStrings(t, "counts keys", jsonKeys(t, firstOf(t, field(t, r, "counts"))), []string{"added", "deleted", "updated"})
 	wantStrings(t, "kept keys", jsonKeys(t, firstOf(t, field(t, r, "kept"))), []string{"adLists", "clients", "domains", "name"})
 
