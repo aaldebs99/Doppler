@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/doppler.svg" alt="Doppler logo" width="160">
+</p>
+
 <h1 align="center">Doppler</h1>
 
 Doppler keeps two or more [Pi-holes](https://pi-hole.net/) in sync. Pick one as your **primary**
