@@ -477,7 +477,8 @@ func TestExampleDocumentsDefaults(t *testing.T) {
 }
 
 // Every settable key needs a "# Var: <ENV>" line and its YAML key (live or commented) in the
-// example. A new config field without documentation fails here.
+// example, and every "# Var:" line must name a settable key. A new config field without
+// documentation fails here, and so does the documentation of a field that is gone.
 func TestExampleDocumentsEveryKey(t *testing.T) {
 	raw, err := os.ReadFile(examplePath)
 	if err != nil {
@@ -500,6 +501,11 @@ func TestExampleDocumentsEveryKey(t *testing.T) {
 		}
 		if !keyLine.MatchString(text) {
 			t.Errorf("%s: no \"%s:\" line (live or commented) in the example", l.yamlPath, key)
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\s*# Var: (\S+)`).FindAllStringSubmatch(text, -1) {
+		if _, ok := table[m[1]]; !ok {
+			t.Errorf("\"# Var: %s\" in the example names no config key", m[1])
 		}
 	}
 }
