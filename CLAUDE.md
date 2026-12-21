@@ -2,9 +2,9 @@
 
 Doppler keeps Pi-hole v6 replicas in step with a primary. It reads both sides over the REST API,
 diffs in memory, and sends only per-item adds, updates and deletes, so a run with nothing to change
-makes zero writes and never restarts FTL. It syncs groups, allow/deny exact/regex domains, local
-DNS host records and CNAME records from one primary to any number of replicas (replicas need FTL
-v6.3 or newer). It is one static Go binary in a distroless image, configured by one YAML file with
+makes zero writes and never restarts FTL. It syncs groups, allow/deny exact/regex domains,
+adlists, clients, local DNS host records and CNAME records from one primary to any number of
+replicas (replicas need FTL v6.3 or newer). It is one static Go binary in a distroless image, configured by one YAML file with
 environment overrides, run once or as a daemon. Tools and tasks all come from mise
 (`.mise/config.toml`).
 
@@ -18,20 +18,20 @@ the gates (`lint:renovate`, `test:e2e`, `build:image`) need a running Docker dae
 
 Module `github.com/aaldebs99/doppler`.
 
-| Path                | Responsibility                                                                                                             |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/doppler`       | flags, subcommands, signal handling, wiring; the only package that writes to stdout/stderr                                 |
-| `internal/config`   | YAML load, env overrides, `*File` secrets, defaults, validation, redaction                                                 |
-| `internal/pihole`   | stdlib HTTP client for the Pi-hole v6 API: auth, version, groups, domains, config items, restartdns, retries, typed errors |
-| `internal/diff`     | generic diff producing adds, updates and deletes in a deterministic order                                                  |
-| `internal/syncer`   | one kind per category, run orchestration, CNAME restart state, run report (not `sync`: no stdlib shadowing)                |
-| `internal/schedule` | interval and cron loop, no overlapping runs, stops on context cancel                                                       |
-| `internal/notify`   | success/failure webhooks                                                                                                   |
-| `internal/health`   | `/healthz`, `/status`                                                                                                      |
-| `test/e2e`          | `//go:build e2e`; a Docker CLI harness that runs real Pi-hole containers on a private network                              |
-| `tools/xtask`       | separate Go module: the ratchets and `ci-parity`; it never imports Doppler                                                 |
-| `deploy/kubernetes` | example app-template HelmRelease, ConfigMap and Secret stub                                                                |
-| `config/`           | annotated example config: every key, documented                                                                            |
+| Path                | Responsibility                                                                                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/doppler`       | flags, subcommands, signal handling, wiring; the only package that writes to stdout/stderr                                                            |
+| `internal/config`   | YAML load, env overrides, `*File` secrets, defaults, validation, redaction                                                                            |
+| `internal/pihole`   | stdlib HTTP client for the Pi-hole v6 API: auth, version, groups, domains, adlists, clients, config items, restartdns, gravity, retries, typed errors |
+| `internal/diff`     | generic diff producing adds, updates and deletes in a deterministic order                                                                             |
+| `internal/syncer`   | one kind per category, run orchestration, CNAME restart state, run report (not `sync`: no stdlib shadowing)                                           |
+| `internal/schedule` | interval and cron loop, no overlapping runs, stops on context cancel                                                                                  |
+| `internal/notify`   | success/failure webhooks                                                                                                                              |
+| `internal/health`   | `/healthz`, `/status`                                                                                                                                 |
+| `test/e2e`          | `//go:build e2e`; a Docker CLI harness that runs real Pi-hole containers on a private network                                                         |
+| `tools/xtask`       | separate Go module: the ratchets and `ci-parity`; it never imports Doppler                                                                            |
+| `deploy/kubernetes` | example app-template HelmRelease, ConfigMap and Secret stub                                                                                           |
+| `config/`           | annotated example config: every key, documented                                                                                                       |
 
 The main module's only dependencies are `go.yaml.in/yaml/v4` and `github.com/adhocore/gronx`.
 Adding another one needs the maintainer's approval first.

@@ -81,13 +81,15 @@ sync:
   adlists:
     # Var: DOPPLER_SYNC_ADLISTS_ENABLED
     # Adlists (allow and block), with comment, enabled flag and group membership. Writing an
-    # adlist makes the replica reload gravity data but never restarts FTL.
+    # adlist never restarts FTL. A comment, group or disable change, or a deleted list, is live at
+    # once; a new list, or one enabled again, blocks only once gravity has downloaded its domains.
     enabled: true
     # Var: DOPPLER_SYNC_ADLISTS_GRAVITY
-    # When a replica rebuilds gravity after its adlists changed. never: a new list takes effect
-    # at the replica's next gravity run (its own schedule or `pihole -g`). onChange: run gravity
-    # once on each replica whose adlists changed, one replica at a time. That is heavy, can take
-    # minutes, and does not restart FTL. Nothing runs during a dry run.
+    # When a replica rebuilds gravity for the adlists Doppler added or enabled again. never: they
+    # take effect at the replica's next gravity run (its own schedule or `pihole -g`), and Doppler
+    # warns. onChange: run gravity once on each replica where it added or re-enabled an adlist, or
+    # where such a write's outcome is unknown, one replica at a time. That is heavy, can take
+    # minutes, and does not restart FTL; /healthz allows for it. Nothing runs during a dry run.
     gravity: never
 
 # Delete replica entries that the primary does not have.
