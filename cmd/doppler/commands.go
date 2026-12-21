@@ -96,6 +96,21 @@ func runOnce(ctx context.Context, path string, env []string, stderr io.Writer) i
 	return exitOK
 }
 
+// healthSlack is how much longer than the schedule a run may take before /healthz turns stale: a
+// run ticks only when it ends. It allows for a request retried to the end, and under gravity
+// onChange for a full gravity run on every replica, since the replicas take turns. Without that, a
+// liveness probe could kill serve in the middle of a run, losing the gravity it still owed (the
+// next diff is empty) and any restart it still had pending.
+func healthSlack(cfg config.Config) time.Duration {
+	slack := cfg.HTTP.Timeout.Std() * time.Duration(cfg.HTTP.Retries+1)
+	switch cfg.Sync.AdLists.Gravity {
+	case config.GravityOnChange:
+		slack += pihole.GravityTimeout * time.Duration(len(cfg.Replicas))
+	case config.GravityNever:
+	}
+	return slack
+}
+
 func runServe(ctx context.Context, path string, env []string, stderr io.Writer) int {
 	cfg, ok := loadConfig(path, env, true, stderr)
 	if !ok {
@@ -116,9 +131,8 @@ func runServe(ctx context.Context, path string, env []string, stderr io.Writer) 
 	defer cancel()
 
 	state := &health.State{}
-	slack := cfg.HTTP.Timeout.Std() * time.Duration(cfg.HTTP.Retries+1)
 	srv := &http.Server{
-		Handler:           health.Handler(state, time.Now, slack),
+		Handler:           health.Handler(state, time.Now, healthSlack(cfg)),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	serveErr := make(chan error, 1)

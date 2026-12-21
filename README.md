@@ -75,13 +75,13 @@ Groups are matched by name, because numeric IDs differ between instances. The `D
 
 ## Health, status and webhooks
 
-`serve` listens on `health.listen` (default `:8080`). `GET /healthz` answers 200 while the scheduler is alive, including before the first run has finished, and 503 when it has gone stale. `GET /status` returns JSON with the last tick, the period and the last run report: per replica, the counts added, updated and deleted per kind, kept groups, guarded and skipped kinds, warnings, errors and whether FTL restarted or a restart is pending.
+`serve` listens on `health.listen` (default `:8080`). `GET /healthz` answers 200 while the scheduler is alive, including before the first run has finished, and 503 when it has gone stale: when the last finished run started more than twice the schedule's period ago, plus a slack for a request retried to the end. A run only counts once it ends, so under `sync.adlists.gravity: onChange` the slack also allows a full gravity run (up to 15 minutes) on every replica, because the replicas take turns. `GET /status` returns JSON with the last tick, the period and the last run report: per replica, the counts added, updated and deleted per kind, kept groups, guarded and skipped kinds, warnings, errors and whether FTL restarted or a restart is pending.
 
 If `webhooks.success` or `webhooks.failure` is set, Doppler POSTs that same JSON report (with `User-Agent: doppler`) after a run. The URLs work with healthchecks.io, whose success and `/fail` endpoints accept a POST. Delivery errors are only logged and never fail a run.
 
 ## Kubernetes
 
-[`deploy/kubernetes`](deploy/kubernetes) has an example Flux `HelmRelease` for the bjw-s app-template chart, with a ConfigMap and a Secret stub. Set `enableServiceLinks: false`, although Doppler ignores the variables that service links would add for its own Service and any other whose name starts with `doppler`. The image is distroless and runs as user 65532, so use `runAsNonRoot` and a read-only root filesystem, which works fine. There is no shell in the image, so use the HTTP probes on `/healthz` rather than an exec probe.
+[`deploy/kubernetes`](deploy/kubernetes) has an example Flux `HelmRelease` for the bjw-s app-template chart, with a ConfigMap and a Secret stub. Set `enableServiceLinks: false`, although Doppler ignores the variables that service links would add for its own Service and any other whose name starts with `doppler`. The image is distroless and runs as user 65532, so use `runAsNonRoot` and a read-only root filesystem, which works fine. There is no shell in the image, so use the HTTP probes on `/healthz` rather than an exec probe. `/healthz` allows for gravity runs under `onChange`, but if you run gravity, give the liveness probe a generous `failureThreshold` as well: a probe that kills `serve` in the middle of a run loses the gravity run that run still owed, because the next run finds nothing to change.
 
 ## Migrating from nebula-sync
 

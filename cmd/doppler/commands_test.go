@@ -15,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aaldebs99/doppler/internal/config"
+	"github.com/aaldebs99/doppler/internal/pihole"
 )
 
 const secretPassword = "hunter2-secret"
@@ -219,6 +222,32 @@ func getStatus(url string) (int, error) {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// The health slack covers one run's retried requests, and under gravity onChange every replica's
+// gravity run too, since they take turns and a run ticks only when it ends.
+func TestHealthSlack(t *testing.T) {
+	requests := 10 * time.Second * 4 // the default timeout, for the first attempt and 3 retries
+	for _, tt := range []struct {
+		name     string
+		gravity  config.GravityMode
+		replicas int
+		want     time.Duration
+	}{
+		{"never, one replica", config.GravityNever, 1, requests},
+		{"never, three replicas", config.GravityNever, 3, requests},
+		{"onChange, one replica", config.GravityOnChange, 1, requests + pihole.GravityTimeout},
+		{"onChange, three replicas", config.GravityOnChange, 3, requests + 3*pihole.GravityTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Sync.AdLists.Gravity = tt.gravity
+			cfg.Replicas = make([]config.Instance, tt.replicas)
+			if got := healthSlack(cfg); got != tt.want {
+				t.Errorf("healthSlack = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestRun_ServeHealthAndShutdown(t *testing.T) {
