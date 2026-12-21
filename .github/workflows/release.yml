@@ -14,7 +14,9 @@
 #                   (`mise run release:binaries`), kept as a workflow artifact only
 #   image           after binaries: ghcr.io/aaldebs99/doppler for linux/amd64 + linux/arm64,
 #                   tagged X.Y.Z, X.Y and latest, with BuildKit provenance and SBOM attached and a
-#                   GitHub build-provenance attestation pushed next to it
+#                   GitHub build-provenance attestation pushed next to it (build-image.yml, the
+#                   same build every pull request dry-runs and every green push to main
+#                   publishes as :main)
 #   publish         after both: attaches the archives to the draft and publishes it
 #
 # The release stays a draft until the archives are built and the image is pushed and attested,
@@ -118,57 +120,25 @@ jobs:
     # After the binaries, so that a build failure there publishes nothing at all.
     needs: [release-please, binaries]
     if: needs.release-please.outputs.created == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     permissions:
-      contents: read # BuildKit fetches the tagged commit itself (Git build context, no checkout)
+      contents: read # check out the tagged commit
       packages: write # push to ghcr.io
       id-token: write # OIDC identity that Sigstore signs the attestation with
       attestations: write # store the attestation on GitHub
-    steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Log in to ghcr.io
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Image tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/aaldebs99/doppler
-          # vX.Y.Z -> X.Y.Z and X.Y. This run is a branch push, not a tag push, so the version
-          # comes from release-please's tag through `value`.
-          tags: |
-            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag }}
-          # `latest` is added for a non-prerelease semver only, which is every version
-          # release-please cuts here.
-          flavor: latest=auto
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          # The tagged commit, fetched by BuildKit. The default Git context would be this run's
-          # ref, main, which may have moved on.
-          context: ${{ github.server_url }}/${{ github.repository }}.git#${{ needs.release-please.outputs.tag }}
-          # The Dockerfile cross-compiles on the runner's own platform, so arm64 needs no QEMU.
-          platforms: linux/amd64,linux/arm64
-          # The full tag, `v` included, as the release archives stamp it.
-          build-args: VERSION=${{ needs.release-please.outputs.tag }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          push: true
-          provenance: mode=max
-          sbom: true
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/aaldebs99/doppler
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
+    uses: ./.github/workflows/build-image.yml
+    with:
+      # The commit release-please tagged, not whatever main has moved on to since.
+      ref: ${{ needs.release-please.outputs.sha }}
+      # The full tag, `v` included, as the release archives stamp it.
+      version: ${{ needs.release-please.outputs.tag }}
+      push: true
+      # vX.Y.Z -> X.Y.Z, X.Y and latest. This run is a branch push, not a tag push, so the
+      # version comes from release-please's tag through `value`. release-please cuts no
+      # prereleases here, so every release is the latest.
+      tags: |
+        type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag }}
+        type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag }}
+        type=raw,value=latest
 
   publish:
     name: Publish the release

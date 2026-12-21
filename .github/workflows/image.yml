@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+#
+# Image dry run. On every pull request, build the container image exactly as a release builds it
+# (linux/amd64 + linux/arm64, through build-image.yml) and publish nothing. CI's own image gate
+# (`mise run build:image`) builds for the runner's platform only, so without this an image that
+# no longer builds for arm64 would first show up when a release fails, after its tag and draft
+# already exist.
+#
+# Not a CI gate: `mise run ci` and ci:parity do not know about it, because it is buildx- and
+# GitHub-specific. To require it, add its check to branch protection next to `CI`. A pull request
+# from a fork runs it too: the build needs read access only and no secrets.
+name: Image
+
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  # One run per pull request: a newer push cancels the older build.
+  group: image-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    name: Dry run
+    permissions:
+      contents: read # check out the pull request
+    uses: ./.github/workflows/build-image.yml
+    with:
+      push: false

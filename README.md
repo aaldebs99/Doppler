@@ -25,7 +25,7 @@ docker run -d --name doppler -p 8080:8080 \
   ghcr.io/aaldebs99/doppler:<version>
 ```
 
-The image runs `doppler serve` by default. Image tags are `X.Y.Z`, `X.Y` and `latest`. You can also install with Go, or download a release archive (linux and darwin, amd64 and arm64, with a `checksums.txt` you can check with `sha256sum -c --ignore-missing checksums.txt`) from the GitHub releases page:
+The image runs `doppler serve` by default. Releases are tagged `X.Y.Z`, `X.Y` and `latest`, and `main` is the newest commit on main that passed CI, for trying unreleased changes (`doppler version` names its commit). You can also install with Go, or download a release archive (linux and darwin, amd64 and arm64, with a `checksums.txt` you can check with `sha256sum -c --ignore-missing checksums.txt`) from the GitHub releases page:
 
 ```sh
 go install github.com/aaldebs99/doppler/cmd/doppler@latest

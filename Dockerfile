@@ -8,7 +8,7 @@
 #
 # The build stage always runs natively on the BUILD platform and cross-compiles for the TARGET
 # platform with GOOS/GOARCH. A CGO_ENABLED=0 Go binary needs no target libc, so a multi-arch build
-# (the release workflow's linux/amd64 + linux/arm64) never runs the Go toolchain under QEMU.
+# (build-image.yml's linux/amd64 + linux/arm64) never runs the Go toolchain under QEMU.
 
 # Keep in lockstep with .mise/config.toml and both go.mod files (`mise run ratchet:pins`).
 # renovate: datasource=docker depName=golang
@@ -33,7 +33,7 @@ COPY cmd/ ./cmd/
 COPY internal* ./internal/
 # Set by BuildKit from --platform; declared here so they are in scope for this stage.
 ARG TARGETOS TARGETARCH
-# Stamped into `doppler version`; the release workflow passes the tag (vX.Y.Z).
+# Stamped into `doppler version`; a release passes its tag (vX.Y.Z), :main `main-<commit>`.
 ARG VERSION=dev
 # Same flags as `mise run release:binaries`: static (CGO_ENABLED=0), no builder paths (-trimpath),
 # no symbol table or DWARF (-s -w).

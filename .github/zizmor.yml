@@ -1,0 +1,10 @@
+# zizmor configuration (`mise run lint:workflows`), found by zizmor's discovery from the repo root.
+rules:
+  # self-repository wants `uses: $/...` (GitHub's self-repository syntax, July 2026) instead of
+  # `uses: ./...`. actionlint 1.7.12, the newest release, rejects `$/` as a malformed reusable
+  # workflow call, so the two gates cannot both pass. The only `./` uses here are the three job-level
+  # calls of build-image.yml, which GitHub already resolves server-side at the running commit (no
+  # checkout involved), and with `./` actionlint keeps checking each caller's inputs against
+  # build-image.yml. Once an actionlint release accepts `$/`, switch those calls and delete this.
+  self-repository:
+    disable: true

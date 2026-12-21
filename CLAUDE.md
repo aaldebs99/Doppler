@@ -52,7 +52,9 @@ Adding another one needs the maintainer's approval first.
 Releases are cut by release-please (`.github/workflows/release.yml`, `release-please-config.json`).
 Every push to main refreshes a `chore(main): release X.Y.Z` PR; merging it tags `vX.Y.Z` (Go
 module versions need the `v`), builds the archives and the image, and publishes the GitHub
-Release. Never push a release tag by hand or edit `CHANGELOG.md` or
+Release. Every pull request dry-runs the multi-arch image build (`image.yml`), and every push to
+main that passes CI publishes `ghcr.io/aaldebs99/doppler:main` (`ci.yml`); all three go through
+`build-image.yml`. Never push a release tag by hand or edit `CHANGELOG.md` or
 `.release-please-manifest.json`. Commit subjects and PR titles are Conventional Commits, because
 release-please derives the version and the changelog from them.
 

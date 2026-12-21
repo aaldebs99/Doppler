@@ -16,6 +16,11 @@
 #   e2e     syncs between real Pi-hole containers on the runner's Docker
 #   image   builds the container image from the Dockerfile with the runner's Docker
 #   ci      one stable name to mark as the required status check in branch protection
+#
+# One more job is not a gate: on a push to main that passed every gate above, `main-image`
+# publishes that commit as ghcr.io/aaldebs99/doppler:main through build-image.yml. It runs only
+# on GitHub and only in the upstream repository (a fork cannot push to that package), so on any
+# other forge or fork it is skipped.
 name: CI
 
 on:
@@ -142,3 +147,24 @@ jobs:
               exit 1
             fi
           done
+
+  # Not a gate (see the header): publish :main once every gate passed on a push to main. A failed
+  # or skipped `ci` job skips it, so :main is always the newest commit on main that passed CI.
+  main-image:
+    name: Publish :main
+    needs: [ci]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && github.server_url == 'https://github.com' && github.repository == 'aaldebs99/Doppler'
+    permissions:
+      contents: read # check out the commit
+      packages: write # push to ghcr.io
+      id-token: write # OIDC identity that Sigstore signs the attestation with
+      attestations: write # store the attestation on GitHub
+    uses: ./.github/workflows/build-image.yml
+    with:
+      # The commit CI just passed, not whatever main has moved on to since.
+      ref: ${{ github.sha }}
+      version: main-${{ github.sha }}
+      push: true
+      tags: type=raw,value=main

@@ -1,0 +1,91 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+#
+# Build the container image for linux/amd64 + linux/arm64 and, with `push`, publish it to
+# ghcr.io/aaldebs99/doppler with BuildKit provenance and SBOM attached and a GitHub
+# build-provenance attestation pushed next to it. Reusable only: this is the one place the image
+# build is spelled out, so the dry run builds exactly what a release ships. Called by:
+#
+#   image.yml    every pull request: a dry run, nothing pushed
+#   ci.yml       a push to main that passed every gate: :main
+#   release.yml  a release release-please just cut: :X.Y.Z, :X.Y and :latest
+#
+# The Dockerfile cross-compiles on the runner's own platform, so arm64 needs no QEMU. No cache is
+# read or written: a publishing build must not run anything an earlier run could have planted
+# (cache poisoning), and one rule for every caller keeps the dry run honest.
+#
+# Permissions come from the calling job; a called workflow can only lower them, and asking for
+# more than the caller granted fails the run, so no job here declares any. A caller needs
+# contents: read (checkout) and, to push, also packages: write (ghcr.io), id-token: write (the
+# OIDC identity Sigstore signs the attestation with) and attestations: write.
+name: Build image
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit, tag or branch to build; empty builds the commit the caller's event is for
+        type: string
+        default: ""
+      version:
+        description: Stamped into `doppler version` (the Dockerfile's VERSION build arg)
+        type: string
+        default: dev
+      push:
+        description: Publish to ghcr.io and attest; false builds and discards the result (dry run)
+        type: boolean
+        default: false
+      tags:
+        description: docker/metadata-action `tags` for the push; `latest` only if listed here
+        type: string
+        default: ""
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to ghcr.io
+        if: inputs.push
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image tags and labels
+        if: inputs.push
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/aaldebs99/doppler
+          tags: ${{ inputs.tags }}
+          # `latest` only where a caller lists it: release.yml does, ci.yml's :main does not.
+          flavor: latest=false
+      - name: Build
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # The checkout above. The Dockerfile copies only go.mod, go.sum, cmd/ and internal/.
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ inputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: ${{ inputs.push }}
+          # Provenance and SBOM ride on the pushed image; a dry run has nothing to attach them to.
+          provenance: ${{ inputs.push && 'mode=max' || 'false' }}
+          sbom: ${{ inputs.push }}
+      - name: Attest build provenance
+        if: inputs.push
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/aaldebs99/doppler
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

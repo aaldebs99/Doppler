@@ -215,9 +215,9 @@ run = "CGO_ENABLED=0 go build -trimpath -o dist/doppler ./cmd/doppler"
 
 [tasks."build:image"]
 description = "Build the container image doppler:dev from the Dockerfile (CI gate; needs Docker)"
-# The Dockerfile the release workflow builds for linux/amd64 + linux/arm64 and pushes; here for
-# the local platform only, into the local image store, so a broken Dockerfile fails CI rather than
-# a release.
+# The Dockerfile .github/workflows/build-image.yml builds for linux/amd64 + linux/arm64 (a dry run
+# on pull requests, pushed as :main and for releases); here for the local platform only, into the
+# local image store, so a broken Dockerfile fails `mise run ci` rather than a release.
 run = "docker build --build-arg VERSION=dev -t doppler:dev ."
 
 # ── Release ───────────────────────────────────────────────────────────────────────────────────
