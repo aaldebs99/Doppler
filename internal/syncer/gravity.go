@@ -18,7 +18,11 @@ import (
 func (r *replicaRun) gravity(ctx context.Context, o outcome) {
 	switch r.s.cfg.Sync.AdLists.Gravity {
 	case config.GravityOnChange:
-		if o.gravity > 0 || o.gravityUnknown {
+		switch {
+		case o.gravity == 0 && !o.gravityUnknown:
+		case r.ftlGone:
+			r.warn(fmt.Sprintf("skipping gravity on %s: FTL did not come back after its restart", r.url))
+		default:
 			r.runGravity(ctx)
 		}
 	case config.GravityNever:
@@ -29,22 +33,38 @@ func (r *replicaRun) gravity(ctx context.Context, o outcome) {
 }
 
 // runGravity rebuilds gravity on the replica under the heavy-operation lock, so that replicas take
-// turns, as they do for FTL restarts. A rebuild already in progress reads the new lists itself, so
-// it is only a warning.
+// turns, as they do for FTL restarts. A rebuild already in progress is only a warning: it may have
+// read the adlists before Doppler wrote them, and its database swap can then discard those writes,
+// but the next sync finds them missing and makes them again.
 func (r *replicaRun) runGravity(ctx context.Context) {
 	unlock := r.lockHeavy(ctx)
 	defer unlock()
 	r.log.Info("running gravity")
-	err := r.c.RunGravity(ctx)
+	err := r.callGravity(ctx)
 	switch {
 	case err == nil:
 		r.rep.GravityRan = true
 		r.log.Info("gravity ran")
 	case pihole.IsGravityRunning(err):
-		r.warn(fmt.Sprintf("gravity already running on %s; it will pick up the adlist changes", r.url))
+		r.warn(fmt.Sprintf("gravity already running on %s; changes it did not include are re-applied on the next sync", r.url))
 	default:
-		r.fail(fmt.Sprintf("gravity on %s: %v", r.url, err))
+		r.fail(fmt.Sprintf("gravity on %s: %v; run 'pihole -g' there", r.url, err))
 	}
+}
+
+// callGravity asks for the gravity run. A 401 means the session is gone and gravity never started:
+// FTL restarted without restoring sessions, or the replica waited for the heavy-operation lock
+// longer than the session timeout. Then it logs in again once and asks once more.
+func (r *replicaRun) callGravity(ctx context.Context) error {
+	err := r.c.RunGravity(ctx)
+	if !pihole.IsUnauthorized(err) {
+		return err
+	}
+	r.log.Info("session gone; logging in again for gravity")
+	if err := r.c.Login(ctx); err != nil {
+		return err
+	}
+	return r.c.RunGravity(ctx)
 }
 
 // plannedGravity logs the gravity run a dry run would make: under onChange, when an adlist write

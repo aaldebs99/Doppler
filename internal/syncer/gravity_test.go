@@ -172,8 +172,9 @@ func TestRun_GravityOnlyForNewOrReEnabledAdLists(t *testing.T) {
 	}
 }
 
-// A gravity run already in progress will read the new adlists itself, so a 409 is a warning, not
-// a failed run.
+// A gravity run already in progress is a warning, not a failed run. It may have read the adlists
+// before Doppler wrote them, and its database swap can then discard those writes; the next sync
+// finds them missing and makes them again.
 func TestRun_GravityAlreadyRunningWarns(t *testing.T) {
 	_, r, fl := pair(adListChange())
 	r.fail("RunGravity", apiError(http.StatusConflict, "Gravity is already running"))
@@ -181,14 +182,16 @@ func TestRun_GravityAlreadyRunningWarns(t *testing.T) {
 	wantClean(t, rep)
 	wantStrings(t, "writes", r.writes(), []string{addListA, "RunGravity"})
 	got := only(t, rep)
-	wantStrings(t, "warnings", got.Warnings, []string{"gravity already running on " + replicaURL + "; it will pick up the adlist changes"})
+	wantStrings(t, "warnings", got.Warnings, []string{
+		"gravity already running on " + replicaURL + "; changes it did not include are re-applied on the next sync",
+	})
 	if got.GravityRan {
 		t.Error("GravityRan = true, want false")
 	}
 }
 
-// Any other gravity failure fails the run, and the run is not retried: a retry would start a second
-// rebuild.
+// Any other gravity failure fails the run, with the remedy, and the run is not retried: a retry
+// would start a second rebuild.
 func TestRun_GravityFailureIsError(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -206,7 +209,7 @@ func TestRun_GravityFailureIsError(t *testing.T) {
 			r.fail("RunGravity", tt.err)
 			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
 			got := only(t, rep)
-			wantStrings(t, "errors", got.Errors, []string{"gravity on " + replicaURL + ": " + tt.err.Error()})
+			wantStrings(t, "errors", got.Errors, []string{"gravity on " + replicaURL + ": " + tt.err.Error() + "; run 'pihole -g' there"})
 			if !rep.Failed || got.GravityRan {
 				t.Errorf("Failed = %v, GravityRan = %v; want true, false", rep.Failed, got.GravityRan)
 			}
@@ -214,6 +217,71 @@ func TestRun_GravityFailureIsError(t *testing.T) {
 				t.Errorf("gravity runs = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// A 401 means the session is gone (FTL restarted with session restore off, or the replica waited
+// for the heavy-operation lock past the session timeout) and gravity never started. Doppler logs
+// in again once and asks once more; a second failure of either is the usual gravity error.
+func TestRun_GravityLogsInAgainAfterUnauthorized(t *testing.T) {
+	unauthorized := apiError(http.StatusUnauthorized, "Unauthorized")
+	for _, tt := range []struct {
+		name string
+		// again is how the second gravity call answers, and login how the second login does.
+		again, login error
+		runs         int
+		errors       []string
+	}{
+		{"second call succeeds", nil, nil, 2, nil},
+		{"second call unauthorized too", unauthorized, nil, 2, []string{
+			"gravity on " + replicaURL + ": " + unauthorized.Error() + "; run 'pihole -g' there",
+		}},
+		{"login fails", nil, errBoom, 1, []string{"gravity on " + replicaURL + ": boom; run 'pihole -g' there"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, r, fl := pair(adListChange())
+			r.fail("RunGravity", unauthorized)
+			r.setHook(func(c call) {
+				if c.method == "RunGravity" {
+					r.fail("RunGravity", tt.again)
+					r.fail("Login", tt.login)
+				}
+			})
+			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)
+			got := only(t, rep)
+			wantStrings(t, "errors", got.Errors, tt.errors)
+			wantStrings(t, "warnings", got.Warnings, nil)
+			if n := r.count("RunGravity"); n != tt.runs {
+				t.Errorf("gravity calls = %d, want %d", n, tt.runs)
+			}
+			if n := r.count("Login"); n != 2 {
+				t.Errorf("logins = %d, want 2", n)
+			}
+			if got.GravityRan != (tt.errors == nil) {
+				t.Errorf("GravityRan = %v, want %v", got.GravityRan, tt.errors == nil)
+			}
+		})
+	}
+}
+
+// When the replica's API did not come back after the FTL restart of its CNAME phase, gravity is
+// skipped with a warning rather than sent to an FTL that is not there.
+func TestRun_GravitySkippedWhenFTLDidNotComeBack(t *testing.T) {
+	primary, replica := adListChange()
+	primary.CNAMEs = cfg("a.lan,t.lan")
+	_, r, fl := pair(primary, replica)
+	r.setRestartShape(0, 1<<30)
+	s, _ := newSyncer(gravityOnChange(replicaURL), fl)
+	s.SetReadyWait(time.Millisecond, 50*time.Millisecond)
+	rep := s.Run(t.Context())
+	wantClean(t, rep)
+	got := only(t, rep)
+	wantStrings(t, "warnings", got.Warnings, []string{
+		replicaURL + " did not come back within 0.05s after the FTL restart",
+		"skipping gravity on " + replicaURL + ": FTL did not come back after its restart",
+	})
+	if n := r.count("RunGravity"); n != 0 || got.GravityRan {
+		t.Errorf("gravity calls = %d, GravityRan = %v; want 0, false", n, got.GravityRan)
 	}
 }
 

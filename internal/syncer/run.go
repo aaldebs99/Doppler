@@ -120,6 +120,9 @@ type replicaRun struct {
 	// restartedAt is set, while the replica holds the heavy-operation lock, to just before the
 	// request that restarted FTL.
 	restartedAt time.Time
+	// ftlGone is set when the API did not answer again within readyTimeout after an FTL restart;
+	// gravity is skipped then.
+	ftlGone bool
 }
 
 func (s *Syncer) syncReplica(ctx context.Context, inst config.Instance, primary Snapshot) ReplicaReport {

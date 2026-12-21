@@ -39,7 +39,8 @@ func (r *replicaRun) lockHeavy(ctx context.Context) (unlock func()) {
 // awaitAPI polls the replica until it answers from an FTL that started at or after since, the
 // moment just before the request that restarted it. An answer alone is not enough: FTL answers
 // the restarting request first and goes down about a second later. A 401 is enough, because the
-// restart dropped the session. After readyTimeout it gives up with a warning.
+// restart dropped the session. After readyTimeout it gives up with a warning, and marks FTL gone
+// for the rest of the run.
 func (r *replicaRun) awaitAPI(ctx context.Context, since time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, r.s.readyTimeout)
 	defer cancel()
@@ -47,6 +48,7 @@ func (r *replicaRun) awaitAPI(ctx context.Context, since time.Time) {
 	pause := r.s.readyPoll
 	for !r.apiBack(ctx, since) {
 		if err := wait(ctx, pause); err != nil {
+			r.ftlGone = true
 			r.warn(fmt.Sprintf("%s did not come back within %ss after the FTL restart",
 				r.url, strconv.FormatFloat(r.s.readyTimeout.Seconds(), 'f', -1, 64)))
 			return
