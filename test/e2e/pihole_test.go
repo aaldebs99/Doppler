@@ -223,19 +223,21 @@ func memberNames(names map[int]string, ids []int) []string {
 	return member
 }
 
-// rawClients lists c's client identifiers exactly as Pi-hole stores them, which the
-// case-insensitive snapshot does not show.
-func rawClients(t *testing.T, c container) []string {
+// clientRows lists c's clients whose identifier is id in any case, exactly as Pi-hole stores
+// them, which the case-insensitive snapshot does not show.
+func clientRows(t *testing.T, c container, id string) []pihole.ClientEntry {
 	t.Helper()
-	var ids []string
+	var rows []pihole.ClientEntry
 	withSession(t, c, func(cl *pihole.Client) {
 		clients, err := cl.Clients(t.Context())
 		must(t, err)
 		for _, e := range clients {
-			ids = append(ids, e.Client)
+			if strings.EqualFold(e.Client, id) {
+				rows = append(rows, e)
+			}
 		}
 	})
-	return ids
+	return rows
 }
 
 func keySet(values []string, key func(string) string) []string {

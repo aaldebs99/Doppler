@@ -44,9 +44,14 @@ const (
 	// blockList is the adlist P and R both have, with different comments.
 	blockList = "https://lists.example/block.txt"
 	// replicaMAC is R's copy of P's client AA:BB:CC:DD:EE:01: the same MAC in lower case, which
-	// Pi-hole stores as given and a sync must not rewrite.
+	// Pi-hole stores as given. R's copy has another comment, so a sync updates it, addressed by
+	// R's spelling, and must neither rewrite that spelling nor add a second row for the MAC.
 	replicaMAC = "aa:bb:cc:dd:ee:01"
+	// macComment is P's comment on that client.
 	macComment = "kids laptop"
+	// legacyList is R's replica-only adlist. Its reserved characters (?, &, = and a % escape of its
+	// own) make the DELETE that prunes it exercise the path escaping against a real Pi-hole.
+	legacyList = "https://lists.invalid/legacy.txt?a=1&b=%20c"
 )
 
 // env is the shared cast: P the primary, R a replica with stale and extra entries, RO a replica
@@ -124,8 +129,9 @@ func seedPrimary(t *testing.T, p container) {
 }
 
 // seedReplica gives R what a sync must fix (changed comments, a stale domain, adlist, client and
-// host, and a replica-only group only that adlist uses), what it must leave alone (P's MAC client
-// in lower case), and P's CNAME, so that the first run has no CNAME change.
+// host, and a replica-only group only that adlist uses), P's MAC client in lower case with another
+// comment, whose spelling a sync must leave alone, and P's CNAME, so that the first run has no
+// CNAME change.
 func seedReplica(t *testing.T, r container) {
 	withSession(t, r, func(cl *pihole.Client) {
 		addGroups(t, cl, "legacy", "kids")
@@ -136,10 +142,10 @@ func seedReplica(t *testing.T, r container) {
 		)
 		addAdLists(t, cl,
 			pihole.AdListInput{Address: blockList, Type: pihole.AdListBlock, Comment: "replica copy", Groups: []int{ids["kids"]}, Enabled: true},
-			pihole.AdListInput{Address: "https://lists.invalid/legacy.txt", Type: pihole.AdListBlock, Comment: "replica-only adlist", Groups: []int{ids["legacy"]}, Enabled: true},
+			pihole.AdListInput{Address: legacyList, Type: pihole.AdListBlock, Comment: "replica-only adlist", Groups: []int{ids["legacy"]}, Enabled: true},
 		)
 		addClients(t, cl,
-			pihole.ClientInput{Client: replicaMAC, Comment: macComment, Groups: []int{ids["kids"]}},
+			pihole.ClientInput{Client: replicaMAC, Comment: "replica copy", Groups: []int{ids["kids"]}},
 			pihole.ClientInput{Client: "10.0.0.99", Comment: "replica-only client"},
 		)
 		addConfig(t, cl, pihole.PathDNSHosts, "10.0.0.99 old.lan")
@@ -385,10 +391,12 @@ func convergesWithoutRestart(t *testing.T, e *env) {
 		syncer.KindDomains: {Added: 3, Updated: 1, Deleted: 1},
 		syncer.KindHosts:   {Added: 2, Deleted: 1},
 		syncer.KindAdLists: {Added: 1, Updated: 1, Deleted: 1},
-		syncer.KindClients: {Added: 2, Deleted: 1},
+		syncer.KindClients: {Added: 2, Updated: 1, Deleted: 1},
 	})
-	if got := rawClients(t, e.r); !slices.Contains(got, replicaMAC) {
-		t.Errorf("R clients %q lack %s as seeded: the MAC that differs only in case was rewritten", got, replicaMAC)
+	// The one client update is the MAC's comment, sent to R's own spelling: R still has exactly
+	// one row for the MAC, spelled as seeded, now with P's comment.
+	if rows := clientRows(t, e.r, replicaMAC); len(rows) != 1 || rows[0].Client != replicaMAC || rows[0].Comment != macComment {
+		t.Errorf("R rows for %s = %+v, want exactly one, spelled %s, with comment %q", replicaMAC, rows, replicaMAC, macComment)
 	}
 	// gravity defaults to never: the adlist changes wait for the replica's next gravity run.
 	if r.GravityRan || ro.GravityRan {
