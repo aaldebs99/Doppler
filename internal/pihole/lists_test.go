@@ -30,7 +30,9 @@ func TestAdLists_ListDecodesAllFields(t *testing.T) {
 func TestAdLists_PathEscapingAndTypeQuery(t *testing.T) {
 	c, got := resourceClient(t, 200, `{}`)
 	ctx := context.Background()
-	path := "/api/lists/" + escapeItem(trickyAdList)
+	// Every reserved byte is escaped, the % of the address's own escape included, so the address
+	// is one path segment that Pi-hole decodes back to itself.
+	const path = "/api/lists/https%3A%2F%2Flists.example%2Fhosts.txt%3Fraw%3D1%26x%3D%2520y"
 
 	if err := c.AddAdList(ctx, AdListInput{Address: trickyAdList, Type: AdListAllow, Comment: "c", Groups: []int{1}, Enabled: true}); err != nil {
 		t.Fatal(err)

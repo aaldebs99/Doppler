@@ -81,8 +81,8 @@ func TestRun_WriteOrder(t *testing.T) {
 		"ConfigReadOnly", "AdLists", "Clients",
 	}
 	// The groups are read again after the group adds, for the new IDs the adlist, client and domain
-	// writes need. After
-	// the restart, the uptime says the restarted FTL answers, and only then does the session end.
+	// writes need. After the restart, the uptime says the restarted FTL answers, and only then does
+	// the session end.
 	want := slices.Concat(reads, mixedWrites[:2], []string{"Groups"}, mixedWrites[2:], []string{"FTLUptime", "Logout"})
 	wantStrings(t, "replica calls", r.log(), want)
 	got := only(t, rep)
@@ -304,7 +304,7 @@ func TestRun_EnvPinnedSkips(t *testing.T) {
 	}
 }
 
-func TestRun_MissingReplicaGroupFailsDomainWrite(t *testing.T) {
+func TestRun_MissingReplicaGroupFailsListWrite(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		set  func(*syncer.Snapshot)
