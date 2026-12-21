@@ -52,6 +52,9 @@ type write struct {
 	config bool
 	// restart is the ?restart= flag of a config write.
 	restart bool
+	// gravity marks an adlist write that takes effect only once gravity is rebuilt (see
+	// enablesAdList).
+	gravity bool
 	send    func(ctx context.Context, r *replicaRun) error
 }
 
@@ -161,12 +164,12 @@ func (r *replicaRun) apply(ctx context.Context, ws writeSet) {
 	listUpserts := r.run(ctx, ws.adLists)
 	r.run(ctx, ws.clients)
 	r.run(ctx, ws.domains)
-	listDeletes := r.run(ctx, ws.adListDeletes)
+	r.run(ctx, ws.adListDeletes)
 	r.run(ctx, ws.clientDeletes)
 	r.run(ctx, ws.groupDeletes)
 	r.run(ctx, ws.hosts)
 	r.cnames(ctx, ws.cnames)
-	r.gravity(ctx, listUpserts, listDeletes)
+	r.gravity(ctx, listUpserts)
 }
 
 // outcome is how a sequence of writes ended.
@@ -179,6 +182,10 @@ type outcome struct {
 	// with a 4xx, so the answer may be what was lost (a network error, a timeout, or a 5xx once the
 	// retries ran out).
 	unknown bool
+	// gravity counts the writes that went through and take effect only once gravity is rebuilt,
+	// and gravityUnknown says that the write that failed was one of those, with an unknown outcome.
+	gravity        int
+	gravityUnknown bool
 }
 
 // run sends ws in order until one fails, and says how that went.
@@ -191,9 +198,13 @@ func (r *replicaRun) run(ctx context.Context, ws []write) outcome {
 		if err := w.send(ctx, r); err != nil {
 			r.writeFailed(w, err)
 			o.unknown = !pihole.IsDefinitive(err)
+			o.gravityUnknown = o.unknown && w.gravity
 			return o
 		}
 		o.sent++
+		if w.gravity {
+			o.gravity++
+		}
 		r.count(w)
 		r.log.Debug("wrote", "kind", w.kind, "op", w.verb, "item", w.item, "restart", w.restart)
 	}

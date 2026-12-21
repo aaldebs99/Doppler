@@ -12,10 +12,13 @@ import (
 type listWriter[T any] struct {
 	kind Kind
 	// name names an item in logs and errors.
-	name   func(T) string
-	add    func(ctx context.Context, r *replicaRun, item T) error
-	update func(ctx context.Context, r *replicaRun, u diff.Update[T]) error
-	del    func(ctx context.Context, r *replicaRun, item T) error
+	name func(T) string
+	// gravity says which updates take effect only once gravity is rebuilt. It is nil for a kind
+	// gravity does not read; for the one it reads (adlists), every add needs gravity too.
+	gravity func(u diff.Update[T]) bool
+	add     func(ctx context.Context, r *replicaRun, item T) error
+	update  func(ctx context.Context, r *replicaRun, u diff.Update[T]) error
+	del     func(ctx context.Context, r *replicaRun, item T) error
 }
 
 // upserts are the plan's adds, then its updates. An update is named after the replica's entry,
@@ -23,17 +26,26 @@ type listWriter[T any] struct {
 func (lw listWriter[T]) upserts(p diff.Plan[T]) []write {
 	ws := make([]write, 0, len(p.Adds)+len(p.Updates))
 	for _, item := range p.Adds {
-		ws = append(ws, write{kind: lw.kind, verb: verbAdd, item: lw.name(item), send: func(ctx context.Context, r *replicaRun) error {
-			return lw.add(ctx, r, item)
-		}})
+		ws = append(ws, write{
+			kind: lw.kind, verb: verbAdd, item: lw.name(item), gravity: lw.gravity != nil,
+			send: func(ctx context.Context, r *replicaRun) error { return lw.add(ctx, r, item) },
+		})
 	}
 	for _, u := range p.Updates {
-		ws = append(ws, write{kind: lw.kind, verb: verbUpdate, item: lw.name(u.Old), send: func(ctx context.Context, r *replicaRun) error {
-			return lw.update(ctx, r, u)
-		}})
+		ws = append(ws, write{
+			kind: lw.kind, verb: verbUpdate, item: lw.name(u.Old), gravity: lw.gravity != nil && lw.gravity(u),
+			send: func(ctx context.Context, r *replicaRun) error { return lw.update(ctx, r, u) },
+		})
 	}
 	return ws
 }
+
+// enablesAdList says whether an adlist update enables a disabled list, the one update that needs
+// gravity. FTL answers through its vw_gravity view, which applies each list's enabled flag and
+// groups at query time, so a comment, group or disable change is live once FTL reloads its lists,
+// and a deleted list takes its own gravity rows with it. A disabled list has no domains in
+// gravity, though, so enabling it, like adding a list, waits for gravity to download them.
+func enablesAdList(u diff.Update[AdListItem]) bool { return !u.Old.Enabled && u.New.Enabled }
 
 // deletes are the plan's deletes, of the replica's entries as the replica spells them.
 func (lw listWriter[T]) deletes(items []T) []write {
@@ -68,7 +80,7 @@ var (
 		},
 	}
 	adListWrites = listWriter[AdListItem]{
-		kind: KindAdLists, name: adListName,
+		kind: KindAdLists, name: adListName, gravity: enablesAdList,
 		add: func(ctx context.Context, r *replicaRun, a AdListItem) error {
 			in, err := r.adListInput(a)
 			if err != nil {

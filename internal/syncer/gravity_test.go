@@ -98,11 +98,12 @@ func TestRun_GravityNotRunWithoutAdListChange(t *testing.T) {
 }
 
 // Under never, nothing rebuilds gravity, so the replica keeps blocking from its old lists until
-// something does: a warning says how many adlist changes wait for that.
+// something does: a warning says how many adlist changes wait for that. A list added and a list
+// enabled again (here together with a new comment) both wait.
 func TestRun_GravityNeverWarns(t *testing.T) {
 	primary, replica := adListChange()
 	primary.AdLists = append(primary.AdLists, adlist(allowList, listB, 0))
-	replica.AdLists = []pihole.AdList{{Type: allowList, Address: listB, Comment: "old", Groups: []int{0}, Enabled: true}}
+	replica.AdLists = []pihole.AdList{{Type: allowList, Address: listB, Comment: "old", Groups: []int{0}, Enabled: false}}
 	_, r, fl := pair(primary, replica)
 	c := testConfig(replicaURL)
 	if c.Sync.AdLists.Gravity != config.GravityNever {
@@ -115,6 +116,59 @@ func TestRun_GravityNeverWarns(t *testing.T) {
 	wantStrings(t, "warnings", got.Warnings, []string{"2 adlist changes take effect at the next gravity run on " + replicaURL})
 	if got.GravityRan {
 		t.Error("GravityRan = true, want false")
+	}
+}
+
+// Only a new adlist, or one enabled again, needs gravity: FTL answers through vw_gravity, which
+// applies each list's enabled flag and groups at query time, and a deleted list takes its own
+// gravity rows with it. So under onChange only those changes run gravity, and under never only
+// they are counted in the warning; a comment, group, disable or delete change is live at once.
+func TestRun_GravityOnlyForNewOrReEnabledAdLists(t *testing.T) {
+	const updateListA = "UpdateAdList block " + listA
+	shared := adlist(allowList, listB, 0)
+	a := adlist(blockList, listA, 0)
+	disabledA, commentedA, ungroupedA := a, a, adlist(blockList, listA)
+	disabledA.Enabled, commentedA.Comment = false, "old"
+	for _, tt := range []struct {
+		name string
+		// primary and replica are the adlists on each side, besides the list both have alike.
+		primary, replica []pihole.AdList
+		write            string
+		gravity          bool
+	}{
+		{"add", []pihole.AdList{a}, nil, addListA, true},
+		{"enable", []pihole.AdList{a}, []pihole.AdList{disabledA}, updateListA, true},
+		{"comment", []pihole.AdList{a}, []pihole.AdList{commentedA}, updateListA, false},
+		{"groups", []pihole.AdList{a}, []pihole.AdList{ungroupedA}, updateListA, false},
+		{"disable", []pihole.AdList{disabledA}, []pihole.AdList{a}, updateListA, false},
+		{"delete", nil, []pihole.AdList{a}, "DeleteAdList block " + listA, false},
+	} {
+		for _, mode := range []config.GravityMode{config.GravityOnChange, config.GravityNever} {
+			t.Run(tt.name+"/"+string(mode), func(t *testing.T) {
+				primary, replica := onlyDefault(), onlyDefault()
+				primary.AdLists = append([]pihole.AdList{shared}, tt.primary...)
+				replica.AdLists = append([]pihole.AdList{shared}, tt.replica...)
+				_, r, fl := pair(primary, replica)
+				c := testConfig(replicaURL)
+				c.Sync.AdLists.Gravity = mode
+				rep, _ := runOnce(t, c, fl)
+				wantClean(t, rep)
+				runs := tt.gravity && mode == config.GravityOnChange
+				writes, warnings := []string{tt.write}, []string(nil)
+				if runs {
+					writes = append(writes, "RunGravity")
+				}
+				if tt.gravity && mode == config.GravityNever {
+					warnings = []string{"1 adlist changes take effect at the next gravity run on " + replicaURL}
+				}
+				wantStrings(t, "writes", r.writes(), writes)
+				got := only(t, rep)
+				wantStrings(t, "warnings", got.Warnings, warnings)
+				if got.GravityRan != runs {
+					t.Errorf("GravityRan = %v, want %v", got.GravityRan, runs)
+				}
+			})
+		}
 	}
 }
 
@@ -170,15 +224,26 @@ func TestRun_GravityDryRunPlansOnly(t *testing.T) {
 		primary.Clients = []pihole.ClientEntry{client("10.0.0.20", 0)}
 		return primary, replica
 	}
+	// adListUpdate is a replica whose copy of the primary's one adlist differs as change makes it.
+	adListUpdate := func(change func(*pihole.AdList)) func() (syncer.Snapshot, syncer.Snapshot) {
+		return func() (primary, replica syncer.Snapshot) {
+			primary, replica = adListChange()
+			replica.AdLists = []pihole.AdList{adlist(blockList, listA, 0)}
+			change(&replica.AdLists[0])
+			return primary, replica
+		}
+	}
 	for _, tt := range []struct {
 		name    string
 		pair    func() (syncer.Snapshot, syncer.Snapshot)
 		mode    config.GravityMode
 		planned bool
 	}{
-		{"onChange, adlist change", adListChange, config.GravityOnChange, true},
+		{"onChange, adlist added", adListChange, config.GravityOnChange, true},
+		{"onChange, adlist enabled again", adListUpdate(func(l *pihole.AdList) { l.Enabled = false }), config.GravityOnChange, true},
+		{"onChange, adlist comment changed", adListUpdate(func(l *pihole.AdList) { l.Comment = "old" }), config.GravityOnChange, false},
 		{"onChange, client change", clientOnly, config.GravityOnChange, false},
-		{"never, adlist change", adListChange, config.GravityNever, false},
+		{"never, adlist added", adListChange, config.GravityNever, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, r, fl := pair(tt.pair())
@@ -259,33 +324,45 @@ func TestRun_GravitySerialisedAcrossReplicas(t *testing.T) {
 	}
 }
 
-// Gravity runs when an adlist write went through or may have: one whose outcome is unknown (no
-// 4xx refusal) may have been saved, as for CNAMEs. A write that fails after an adlist write went
-// through does not undo it, so gravity still runs. A refused adlist write, or a failure before any
-// adlist write, changed no adlist, so nothing runs.
+// Gravity runs when an adlist write that needs it went through or may have: one whose outcome is
+// unknown (no 4xx refusal) may have been saved, as for CNAMEs. A write that fails after such a
+// write went through does not undo it, so gravity still runs. A refused adlist write, a failure
+// before any adlist write, or an unknown outcome for a write gravity does not need (a comment
+// change), leaves nothing for gravity to rebuild, so nothing runs.
 func TestRun_GravityAfterUnknownOutcomeAdListWrite(t *testing.T) {
 	const (
 		addClient = "AddClient 10.0.0.20"
 		listWrite = "adlists add block " + listA
 	)
+	// commented gives the replica the primary's adlist with another comment, so the adlist write is
+	// an update that needs no gravity.
+	commented := func(replica *syncer.Snapshot) {
+		replica.AdLists = []pihole.AdList{{Type: blockList, Address: listA, Comment: "old", Groups: []int{0}, Enabled: true}}
+	}
 	for _, tt := range []struct {
 		name string
-		fail string
-		err  error
+		// replica, when set, adjusts the replica.
+		replica func(*syncer.Snapshot)
+		fail    string
+		err     error
 		// write names the failed write in the replica's one error.
 		write   string
 		gravity bool
 	}{
-		{"adlist add, network error", addListA, errBoom, listWrite, true},
-		{"adlist add, 503", addListA, apiError(http.StatusServiceUnavailable, "busy"), listWrite, true},
-		{"adlist add, refused", addListA, apiError(http.StatusBadRequest, "Invalid address"), listWrite, false},
-		{"later client write fails", addClient, apiError(http.StatusBadRequest, "Invalid client"), "clients add 10.0.0.20", true},
-		{"earlier group write fails", "AddGroup kids", apiError(http.StatusBadRequest, "Invalid name"), "groups add kids", false},
+		{"adlist add, network error", nil, addListA, errBoom, listWrite, true},
+		{"adlist add, 503", nil, addListA, apiError(http.StatusServiceUnavailable, "busy"), listWrite, true},
+		{"adlist add, refused", nil, addListA, apiError(http.StatusBadRequest, "Invalid address"), listWrite, false},
+		{"adlist comment update, network error", commented, "UpdateAdList block " + listA, errBoom, "adlists update block " + listA, false},
+		{"later client write fails", nil, addClient, apiError(http.StatusBadRequest, "Invalid client"), "clients add 10.0.0.20", true},
+		{"earlier group write fails", nil, "AddGroup kids", apiError(http.StatusBadRequest, "Invalid name"), "groups add kids", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			primary, replica := adListChange()
 			primary.Groups = append(primary.Groups, grp(1, "kids"))
 			primary.Clients = []pihole.ClientEntry{client("10.0.0.20", 0)}
+			if tt.replica != nil {
+				tt.replica(&replica)
+			}
 			_, r, fl := pair(primary, replica)
 			r.fail(tt.fail, tt.err)
 			rep, _ := runOnce(t, gravityOnChange(replicaURL), fl)

@@ -169,7 +169,7 @@ func (r *replicaRun) sync(ctx context.Context, inst config.Instance, primary Sna
 	ws := schedule(plan, r.s.cfg.Sync.CNAMEs.OnChange)
 	if r.s.cfg.DryRun {
 		r.planned(ws.all())
-		r.plannedGravity(plan.AdLists)
+		r.plannedGravity(ws.adLists)
 		return
 	}
 	r.apply(ctx, ws)

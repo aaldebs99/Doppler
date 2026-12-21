@@ -151,10 +151,11 @@ func TestRun_UnparsableVersionWarnsAndContinues(t *testing.T) {
 	r.version = "vDev-1a2b3c4"
 	rep, _ := runOnce(t, testConfig(replicaURL), fl)
 	wantClean(t, rep)
-	// The run goes on to the end, gravity's deferral warning included.
+	// The run goes on to the end, gravity's deferral warning included: of the three adlist
+	// changes, only the new list waits for gravity.
 	wantStrings(t, "warnings", only(t, rep).Warnings, []string{
 		`could not parse FTL version "vDev-1a2b3c4"; assuming >= 6.3`,
-		"3 adlist changes take effect at the next gravity run on " + replicaURL,
+		"1 adlist changes take effect at the next gravity run on " + replicaURL,
 	})
 	wantStrings(t, "writes", r.writes(), mixedWrites)
 }
