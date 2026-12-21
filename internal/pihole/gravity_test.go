@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func streamServer(t *testing.T, calls *atomic.Int32, lines []string, gap time.Duration) *httptest.Server {
@@ -51,6 +52,36 @@ func TestRunGravity_FailedLineIsError(t *testing.T) {
 	}
 	if IsGravityRunning(err) {
 		t.Error("failed run must not look like a running one")
+	}
+}
+
+// The failure line becomes a short error message: gravity redraws a line with \r (and a terminal
+// clear-line escape), so only its last segment is kept, and the message keeps at most 200
+// characters, from its end, where FTL appends the failure marker.
+func TestRunGravity_FailureMessageIsShort(t *testing.T) {
+	long := strings.Repeat("y", 500) + "Gravity failed"
+	for _, tt := range []struct {
+		name, line, want string
+	}{
+		{"progress segments", "  [i] Pulling blocklist...\r\x1b[K  [✗] Unable to download blocklistGravity failed", "[✗] Unable to download blocklistGravity failed"},
+		{"blank last segment", "  [✗] Gravity failed\r   ", "[✗] Gravity failed"},
+		{"long line", long, "…" + long[len(long)-199:]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := streamServer(t, &calls, []string{"  [i] working", tt.line}, 0)
+			c := newTestClient(t, Options{BaseURL: srv.URL})
+			ae := asAPIError(c.RunGravity(context.Background()))
+			if ae == nil || ae.Key != "gravity_failed" {
+				t.Fatalf("err = %v, want a gravity_failed APIError", ae)
+			}
+			if ae.Message != tt.want {
+				t.Errorf("message = %q, want %q", ae.Message, tt.want)
+			}
+			if n := utf8.RuneCountInString(ae.Message); n > 200 {
+				t.Errorf("message has %d characters, want at most 200", n)
+			}
+		})
 	}
 }
 
