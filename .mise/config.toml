@@ -34,7 +34,7 @@ shellcheck = "0.12.0"
 actionlint = "1.7.12"
 # Fully-qualified so mise never falls back to the registry's `cargo:zizmor` source build.
 "aqua:zizmorcore/zizmor" = "1.33.1"
-hadolint = "2.16.1"
+hadolint = "2.17.0"
 
 [settings]
 # Maintain .mise/mise.lock: the exact resolved version, download URL and checksum per platform,
