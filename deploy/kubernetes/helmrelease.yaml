@@ -21,7 +21,7 @@ spec:
               repository: ghcr.io/aaldebs99/doppler
               # Image tags have no leading v: the git tag v1.0.0 publishes 1.0.0. Each release PR moves
               # this to the new release; pin a digest too if you like.
-              tag: 0.1.0 # x-release-please-version
+              tag: 0.1.1 # x-release-please-version
             args: ["serve"]
             probes:
               liveness:

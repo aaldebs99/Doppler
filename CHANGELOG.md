@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.1](https://github.com/aaldebs99/Doppler/compare/v0.1.0...v0.1.1) (2026-12-25)
+
+
+### Documentation
+
+* add the Doppler logo ([37ccba4](https://github.com/aaldebs99/Doppler/commit/37ccba4361a6d25eb3b0b87990210ae4c1c8d8ec))
+* add the Doppler logo ([27c5b84](https://github.com/aaldebs99/Doppler/commit/27c5b843b3c2bc4f41a1b7f6a639739e93f76c5e))
+
+
+### Continuous Integration
+
+* **github-action:** Update action googleapis/release-please-action (v5.0.3 → v5.0.4) ([#7](https://github.com/aaldebs99/Doppler/issues/7)) ([e15c01a](https://github.com/aaldebs99/Doppler/commit/e15c01abd4b783ec8d5a00077b8559fef2b95447))
+
+
+### Miscellaneous Chores
+
+* **docs:** update README add license ([d70fcc2](https://github.com/aaldebs99/Doppler/commit/d70fcc2ecbfd17aba3004f9cced378b4a3e23887))
+
 ## 0.1.0 (2026-12-21)
 
 
