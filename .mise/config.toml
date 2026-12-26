@@ -126,7 +126,7 @@ description = "Validate .renovaterc.json5 with Renovate's own validator (CI gate
 # update without a date for good: a ghcr.io pin would sit "pending" on the Dependency Dashboard
 # and never become a PR. With Docker Hub, the customManager there keeps this pin current, version
 # and digest together. The repo is mounted read-only.
-run = 'docker run --rm -v "$PWD:/repo:ro" -w /repo docker.io/renovate/renovate:45.38.0@sha256:a1ea1f30a26c3d3ae6fdfcaa1698d715a7c6edb11a20da25f72b29ad39475979 renovate-config-validator --strict --no-global .renovaterc.json5'
+run = 'docker run --rm -v "$PWD:/repo:ro" -w /repo docker.io/renovate/renovate:45.49.9@sha256:34ebc93c3327b7828fcf63664a5ca040c03cb32d97d49c6093716f862915735f renovate-config-validator --strict --no-global .renovaterc.json5'
 
 # ── Checks ────────────────────────────────────────────────────────────────────────────────────
 
