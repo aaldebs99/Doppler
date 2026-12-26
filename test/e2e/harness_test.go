@@ -29,7 +29,7 @@ import (
 // production.
 const (
 	// renovate: datasource=docker depName=pihole/pihole
-	officialImage = "pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778"
+	officialImage = "pihole/pihole:2026.12.0@sha256:dfc42061ef48df869b8ac128ff7a5d4af021d113419ac1458995f100f870d026"
 	// renovate: datasource=docker depName=jacklul/pihole
 	jacklulImage = "jacklul/pihole:2026.11.0@sha256:477bcfdc5d6f32d8dc67ba0a0d71e154197dbabbc1be632f0aaf085102276223"
 )
