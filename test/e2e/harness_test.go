@@ -31,7 +31,7 @@ const (
 	// renovate: datasource=docker depName=pihole/pihole
 	officialImage = "pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778"
 	// renovate: datasource=docker depName=jacklul/pihole
-	jacklulImage = "jacklul/pihole:2026.11.0@sha256:477bcfdc5d6f32d8dc67ba0a0d71e154197dbabbc1be632f0aaf085102276223"
+	jacklulImage = "jacklul/pihole:2026.12.0@sha256:376616dfca7cd6b1ba88068c9b27f55c6686d534c9fdd7a3f4648a82f815802c"
 )
 
 // piholeImages names each image for its subtest.
